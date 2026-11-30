@@ -22,9 +22,9 @@ button:disabled { opacity: .5; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 button.danger { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
 button.ghost { background: transparent; }
-input, textarea { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+input, textarea, select { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
                   border-radius: 8px; padding: 8px 10px; width: 100%; }
-input:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input:focus, textarea:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .hidden { display: none !important; }
 .muted { color: var(--muted); }
 .small { font-size: 12.5px; }
@@ -106,3 +106,4 @@ main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 380px; min-
 .perms li { display: flex; justify-content: space-between; align-items: center; border: 1px solid var(--line);
             border-radius: 8px; padding: 6px 10px; }
 .perms li button { padding: 3px 10px; font-size: 12.5px; }
+#chromeProfile { width: 100%; }

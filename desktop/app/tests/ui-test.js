@@ -74,6 +74,20 @@ function check(cond, label) {
     await page.waitForSelector('#drawer:not(.hidden)');
     check((await page.textContent('#permList')).includes('None yet'),
           '"Allow once" was not saved as a permanent permission');
+    await page.locator('#chromeProfile option').first().waitFor({ state: 'attached', timeout: 10000 });
+    const opts = await page.locator('#chromeProfile option').count();
+    if (opts > 1) {                          // this PC has Chrome profiles: pick one
+      const dir = await page.locator('#chromeProfile option').nth(1).getAttribute('value');
+      await page.selectOption('#chromeProfile', dir);
+      await page.waitForTimeout(500);
+      await page.click('#closeDrawer');
+      await page.click('#settingsBtn');
+      await page.locator('#chromeProfile option').nth(1).waitFor({ state: 'attached' });
+      check((await page.inputValue('#chromeProfile')) === dir,
+            `Chrome profile picker lists profiles and remembers the choice (${opts - 1} found)`);
+    } else {
+      check(opts === 1, 'Chrome profile picker shows (no Chrome profiles on this PC)');
+    }
     await page.click('#killBtn');
     await page.locator('#killState', { hasText: 'Kill switch ON' }).waitFor({ timeout: 10000 });
     check(true, 'kill switch from Settings engages');

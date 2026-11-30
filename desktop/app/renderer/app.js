@@ -69,6 +69,7 @@
       case 'handoff': return onHandoff(ev);
       case 'result': return onResult(ev);
       case 'permissions': return renderPerms(ev.always || []);
+      case 'chrome_profiles': return renderProfiles(ev);
       case 'error': return onError(ev);
     }
   }
@@ -251,6 +252,20 @@
     });
   }
 
+  function renderProfiles(ev) {
+    const sel = $('chromeProfile');
+    sel.textContent = '';
+    const auto = el('option', '', 'Last used (Chrome decides)');
+    auto.value = '';
+    sel.appendChild(auto);
+    (ev.profiles || []).forEach((p) => {
+      const o = el('option', '', p.email ? `${p.name} (${p.email})` : p.name);
+      o.value = p.dir;
+      sel.appendChild(o);
+    });
+    sel.value = ev.current || '';
+  }
+
   // ------------------------------------------------------------------ UI actions
   $('composer').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -277,7 +292,12 @@
     $('pairBtn').disabled = true;
     send({ type: 'pair', server, code });
   });
-  $('settingsBtn').addEventListener('click', () => { $('drawer').classList.remove('hidden'); send({ type: 'permissions_list' }); });
+  $('settingsBtn').addEventListener('click', () => {
+    $('drawer').classList.remove('hidden');
+    send({ type: 'permissions_list' });
+    send({ type: 'chrome_profiles' });
+  });
+  $('chromeProfile').addEventListener('change', (e) => send({ type: 'set_chrome_profile', dir: e.target.value }));
   $('closeDrawer').addEventListener('click', () => $('drawer').classList.add('hidden'));
   $('killBtn').addEventListener('click', () => send({ type: 'kill' }));
   $('resetKillBtn').addEventListener('click', () => send({ type: 'reset_kill' }));

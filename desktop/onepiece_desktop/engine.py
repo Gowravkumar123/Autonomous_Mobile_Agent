@@ -25,6 +25,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import time
@@ -41,8 +42,24 @@ PERMISSION_TIMEOUT_S = 50.0      # < the server's 60 s act/observe timeout
 SCREEN_MIN_INTERVAL_S = 0.8
 
 
-def default_apps() -> dict[str, str]:
-    """Apps Zoro can open by name. Browsers open a NEW window (never the user's tabs)."""
+_PROFILE_DIR = re.compile(r"^(Default|Profile \d{1,3})$")
+
+
+def chrome_profiles() -> list[dict]:
+    """Chrome's profiles (directory, display name, account) from its Local State file."""
+    path = Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "User Data" / "Local State"
+    try:
+        cache = json.loads(path.read_text(encoding="utf-8"))["profile"]["info_cache"]
+    except Exception:
+        return []
+    return [{"dir": d, "name": v.get("name", d), "email": v.get("user_name", "")}
+            for d, v in sorted(cache.items()) if _PROFILE_DIR.match(d)]
+
+
+def default_apps(chrome_profile: str = "") -> dict[str, str]:
+    """Apps Zoro can open by name. Browsers open a NEW window (never the user's tabs).
+    chrome_profile ('Profile 1'): live, Chrome opened in the last-used profile and the user
+    wanted their own one; Zoro then tried switching via the avatar menu."""
     apps = {"notepad": r"C:\Windows\System32\notepad.exe",
             "paint": r"C:\Windows\System32\mspaint.exe"}
     for name, rel in (("chrome", r"Google\Chrome\Application\chrome.exe"),
@@ -52,7 +69,9 @@ def default_apps() -> dict[str, str]:
                      os.environ.get("LOCALAPPDATA", "")):
             path = Path(base) / rel
             if base and path.is_file():
-                apps[name] = f'"{path}" --new-window about:blank'
+                prof = (f' --profile-directory="{chrome_profile}"'
+                        if name == "chrome" and _PROFILE_DIR.match(chrome_profile or "") else "")
+                apps[name] = f'"{path}"{prof} --new-window about:blank'
                 break
     return apps
 
@@ -197,7 +216,8 @@ class Engine:
         if self.desktop is None:
             self.desktop = WindowsDesktop(
                 self.safety, input_mode=self.input_mode,
-                apps=self.cfg.get("apps") or default_apps(), overview=True,
+                apps=self.cfg.get("apps") or default_apps(self.cfg.get("chrome_profile", "")),
+                overview=True,
                 own_exes=OWN_EXES + tuple(self.cfg.get("own_exes") or ()))
         self.agent = DesktopAgent(self.cfg["server"], self.cfg["device_id"], self.cfg["token"],
                                   self.desktop, self.safety, on_push=self._on_push,
@@ -297,6 +317,22 @@ class Engine:
         elif t == "reset_kill":
             self.safety.reset_kill()
             await self.emit(self.hello())
+        elif t == "chrome_profiles":
+            await self.emit({"type": "chrome_profiles", "profiles": chrome_profiles(),
+                             "current": self.cfg.get("chrome_profile", "")})
+        elif t == "set_chrome_profile":
+            d = str(m.get("dir", ""))
+            if d and d not in {p["dir"] for p in chrome_profiles()}:
+                raise RuntimeError(f"unknown Chrome profile {d!r}")
+            self.cfg["chrome_profile"] = d
+            self._save_cfg()
+            if self.desktop is not None:
+                cmd = default_apps(d).get("chrome")
+                if cmd:
+                    self.desktop.apps["chrome"] = cmd
+                self.desktop._launched.pop("chrome", None)   # that window is the old profile
+            await self.emit({"type": "chrome_profiles", "profiles": chrome_profiles(),
+                             "current": d})
         elif t == "permissions_list":
             await self.emit({"type": "permissions", "always": sorted(self.perms.always)})
         elif t == "permission_revoke":
