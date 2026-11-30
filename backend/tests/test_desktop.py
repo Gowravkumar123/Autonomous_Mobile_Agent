@@ -181,6 +181,10 @@ async def unit_adapter() -> None:
         res = await d.run(d.act, {"type": "type", "ref": search["ref"],
                                   "text": r"C:\Windows\win.ini"})
         check(not res["ok"] and "workspace" in res["error"], "typing a path outside the workspace refused")
+        res = await d.run(d.act, {"type": "type", "ref": el(o, "payBtn")["ref"], "text": "hi"})
+        check(not res["ok"] and "not a text field" in res["error"] and
+              f"#{search['ref']}" in res["error"],
+              "typing into a BUTTON refused, naming the real text fields (live: ChatGPT 'Pin chat')")
         res = await d.run(d.act, {"type": "tap", "ref": 999})
         check(not res["ok"] and "observe again" in res["error"], "stale/unknown ref refused")
         res = await d.run(d.act, {"type": "back"})

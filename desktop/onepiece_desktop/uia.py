@@ -448,6 +448,13 @@ class WindowsDesktop:
                 if not self.safety.path_allowed(text):
                     return {"ok": False, "error": "refused: path is outside the workspace "
                                                   f"({', '.join(map(str, self.safety.workspaces))})"}
+                if c is not None and meta.get("role") not in EDITABLE | {"ComboBox"}:
+                    # Live (ChatGPT): 'type' aimed at a 'Pin chat' BUTTON fell through to
+                    # real keystrokes into whatever had focus. Only text fields take text.
+                    fields = [f"#{r} {m.get('label', '')[:30]!r}" for r, m in self._meta.items()
+                              if m["role"] in EDITABLE and not m.get("password")][:5]
+                    return {"ok": False, "error": f"#{a.get('ref')} is a {meta.get('role')}, "
+                            "not a text field. Text fields here: " + (", ".join(fields) or "none")}
                 target = c if c is not None else self._first_editable()
                 if target is None:
                     return {"ok": False, "error": "no editable field to type into"}

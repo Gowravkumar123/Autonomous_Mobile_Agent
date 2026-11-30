@@ -111,7 +111,10 @@ PLAN_SYSTEM = (
     "you can choose sensibly yourself (e.g. a greeting card's text or tone) — pick good "
     "defaults and do the work. If the goal names an app, website or tool to use ('using "
     "ChatGPT', 'in Canva', 'on WhatsApp'), the plan MUST go through that app (ChatGPT = "
-    "chatgpt.com / the ChatGPT app: type the request into its message box and send it)."
+    "chatgpt.com / the ChatGPT app: type the request into its message box and send it). "
+    "Plan ONLY what was asked and end the plan when the requested result exists — no extra "
+    "steps to review, copy, move to another app, format, export or save unless requested "
+    "(live: 'pamphlet using ChatGPT' grew Docs/Word/PDF steps and wandered for 30 steps)."
 )
 
 
@@ -197,6 +200,14 @@ ACTION_SYSTEM = (
     "what you can see instead.\n"
     "- Do ONLY what the user asked. Do not add steps they did not ask for (downloading, sharing, "
     "publishing, sending, buying, deleting) — finish with `done` when their request is met.\n"
+    "  Example: 'create X using ChatGPT' is met once ChatGPT has written X — then `done` with "
+    "the generated content (or a short summary of it) in `text`. Do NOT also copy it, open "
+    "another editor, format, export or save it unless the user asked, and ignore plan steps "
+    "that do that.\n"
+    "- 'Copy' buttons work silently (nothing changes on screen): click one at most ONCE. You "
+    "cannot paste or read the clipboard — to hand text to the user, put it in `done`.\n"
+    "- NEVER ask the user to do part of the task for you (paste, click, type, open something). "
+    "Questions are only for decisions that are genuinely theirs.\n"
     "- NEVER ask the user to confirm doing something their request already asked for (e.g. "
     "'save the note?', 'send it?'). Just do it: the PLATFORM pauses for the user's approval "
     "on its own wherever approval is required, so asking yourself only adds a duplicate "
