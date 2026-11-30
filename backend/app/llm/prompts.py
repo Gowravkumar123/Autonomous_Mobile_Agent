@@ -204,6 +204,10 @@ ACTION_SYSTEM = (
     "the generated content (or a short summary of it) in `text`. Do NOT also copy it, open "
     "another editor, format, export or save it unless the user asked, and ignore plan steps "
     "that do that.\n"
+    "- RECENT ACTIONS is your memory: each line names what you acted on, and '-> no visible "
+    "change' / '-> REFUSED' mean it did NOT work. Never repeat an action marked like that "
+    "on the same element — pick a different approach. Don't redo a step that already "
+    "succeeded (e.g. typing the same text again).\n"
     "- 'Copy' buttons work silently (nothing changes on screen): click one at most ONCE. You "
     "cannot paste or read the clipboard — to hand text to the user, put it in `done`.\n"
     "- NEVER ask the user to do part of the task for you (paste, click, type, open something). "
@@ -309,7 +313,11 @@ def build_action_user(goal: str, facts: dict, plan_summary: str,
          if executor != "desktop" else
          f"\n(+{len(screen.elements) - max_elements} more page elements not listed; the page "
          f"is read without scrolling — scroll only to bring something into view to click it)")
-    hist = "\n".join(f"  {h}" for h in history[-6:]) or "  (none yet)"
+    from ..config import get_settings
+    n = max(1, get_settings().history_in_prompt)
+    hist = "\n".join(f"  {h}" for h in history[-n:]) or "  (none yet)"
+    if len(history) > n:
+        hist = f"  ({len(history) - n} earlier actions not shown)\n" + hist
     reflection = f"{feedback}\n" if feedback else ""
     tools = f"AVAILABLE TOOLS (call with call_tool):\n{tools_catalog}\n" if tools_catalog else ""
     results = ""

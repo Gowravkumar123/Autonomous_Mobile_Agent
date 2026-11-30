@@ -57,7 +57,7 @@ from .verifier import is_success
 
 log = logging.getLogger("agent.graph")
 
-MAX_STEPS = 40                 # hard cap on ReAct cycles per task
+MAX_STEPS = 60                 # hard cap on ReAct cycles per task (40 cut off real multi-step design work; loop/stall/no-progress guards still stop a spinning task early)
 MAX_REACT_ATTEMPTS = 4         # reflection re-loop cap (ReAct self-correction)
 MAX_QUESTIONS = 3              # clarifying questions per task (breaks ask-loops)
 MAX_SKIPPED_CONFIRMS = 2       # after this, a go/no-go question goes to the user for real
@@ -275,6 +275,10 @@ def build_react_graph(controller):
                         f"approach now — a different element/ref, a tap_xy on the control you can see, "
                         f"or another route to the goal. Do NOT repeat the same action.")
                     task.log("note", f"validate: no effect, reflecting ({react_attempts}/{MAX_REACT_ATTEMPTS})")
+                    # Put the verdict IN the history the model reads, so a repeat of the
+                    # same no-op is visibly pointless (live: 6x 'Add a text box').
+                    if task.history and "no visible change" not in task.history[-1]:
+                        task.history[-1] += " -> no visible change"
                     c.store.publish(task.id, "reflect",
                                     f"no effect — retry {react_attempts}/{MAX_REACT_ATTEMPTS}")
                 else:
@@ -523,7 +527,7 @@ def build_react_graph(controller):
                     c.store.publish(task.id, "note", f"already in {screen.app_package}, skip open")
                     task.history.append(f"(already in {screen.app_package}; skipped open_app)")
                     return {"status": "run", "pending_validate": False}
-                await c._act(device, action, task)
+                await c._act(device, action, task, screen)
                 await asyncio.sleep(4.0)   # cold starts need time before the next observe
                 return {"status": "run", "last_sig": _screen_sig(screen), "pending_validate": True}
 
@@ -539,7 +543,7 @@ def build_react_graph(controller):
                     task.log("note", f"pre-authorized — proceeding with {action.type.value} "
                                      f"(level {decision.risk_level})")
                     c.store.publish(task.id, "note", "pre-authorized; not pausing")
-                    await c._act(device, action, task)
+                    await c._act(device, action, task, screen)
                     return {"status": "run", "last_sig": _screen_sig(screen), "pending_validate": True}
 
                 outcome, bound_hash = await c._approval_pause(task, device, decision,
@@ -583,11 +587,11 @@ def build_react_graph(controller):
                     return {"status": "run", "pending_validate": False,
                             "next_feedback": "The screen changed after the user approved; re-check "
                                         "it and request approval again if still needed."}
-                await c._act(device, action, task)  # Level 3 approved and still valid
+                await c._act(device, action, task, screen)  # Level 3 approved and still valid
                 return {"status": "run", "last_sig": _screen_sig(fresh), "pending_validate": True}
 
             # ---- auto-allowed (read-only / reversible preparation) ----
-            await c._act(device, decision.action, task)
+            await c._act(device, decision.action, task, screen)
             task.set_state(TaskState.VERIFYING)
             return {"status": "run", "last_sig": _screen_sig(screen), "pending_validate": True}
 

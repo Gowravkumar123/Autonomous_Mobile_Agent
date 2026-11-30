@@ -162,6 +162,46 @@ class FrozenScreen:
     def fail_all(self, e): ...
 
 
+class TextBoxScreen(FrozenScreen):
+    async def request(self, type_, timeout=60.0, **data):
+        if type_ == "observe":
+            return {"screen": {"app_package": "chrome.exe", "activity": "Canva editor",
+                               "elements": [{"ref": 0, "role": "Button",
+                                             "text": "Add a text box", "clickable": True},
+                                            {"ref": 1, "role": "Text", "text": "Your design"}]}}
+        return {"ok": True}
+
+
+async def history_names_elements_and_outcomes() -> None:
+    """Live: history was bare 'tap #42' (refs renumber every screen) and the model re-clicked
+    'Add a text box' 6x. History must name the element and say when nothing changed."""
+    from app.llm.prompts import build_action_user
+    devices = DeviceRegistry()
+    c = AgentController(LLMRouter(Settings(groq_api_key="", gemini_api_key="")),
+                        PolicyEngine(0), devices, TaskStore(), MemoryManager())
+    dev = TextBoxScreen()
+    dev.device_id = "desktop-tb"
+    devices.add(dev)                                   # type: ignore[arg-type]
+    prompts: list[str] = []
+
+    async def decide(task, skill, screen, feedback=""):
+        prompts.append(build_action_user(task.goal, task.facts, "", task.history, screen,
+                                         executor="desktop"))
+        if len(prompts) <= 2:
+            return AgentAction(type=ActionType.TAP, ref=0, thought="add a box")
+        return AgentAction(type=ActionType.DONE, text="done", thought="done")
+    c._decide = decide
+    task = Task(prompt="card", device_id="desktop-tb", executor="desktop", goal="card",
+                skill="generic", plan=["add text"])
+    c.store.create(task)
+    await asyncio.wait_for(c._execute_phase(task), 60)
+    first = task.history[0] if task.history else ""
+    check("'Add a text box'" in first, f"history names the element ({first!r})")
+    check("no visible change" in first, "...and records that the click changed nothing")
+    check(len(prompts) >= 2 and "Add a text box'" in prompts[1].split("RECENT ACTIONS:")[1],
+          "...which the model sees in RECENT ACTIONS next step")
+
+
 async def no_progress_guard() -> None:
     from app.agent.state import TaskState
     devices = DeviceRegistry()
@@ -253,6 +293,7 @@ async def main() -> None:
     await scroll_fallback()
     await answer_in_summary()
     await no_progress_guard()
+    await history_names_elements_and_outcomes()
     await answered_question_reaches_model()
     jwt_leeway()
     print(f"\nACT PASS  ({PASS} checks)")

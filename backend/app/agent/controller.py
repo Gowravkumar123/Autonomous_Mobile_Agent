@@ -708,7 +708,8 @@ class AgentController:
                            text="I couldn't interpret the screen. What should I do next?",
                            thought=str(last_err))
 
-    async def _act(self, device: DeviceSession, action: AgentAction, task: Task) -> None:
+    async def _act(self, device: DeviceSession, action: AgentAction, task: Task,
+                   screen: ScreenObservation | None = None) -> None:
         from .. import observability as obs
         payload = action.model_dump(mode="json")
         err = ""
@@ -749,7 +750,7 @@ class AgentController:
                     if fresh is None:
                         raise
                     device = fresh
-        label = self._action_label(action)
+        label = self._action_label(action, screen)
         if err:
             label += f" -> REFUSED: {err}"
         task.history.append(label)
@@ -879,13 +880,23 @@ class AgentController:
             risk_level=decision.risk_level,
         ).model_dump(mode="json")
 
-    def _action_label(self, action: AgentAction) -> str:
+    def _action_label(self, action: AgentAction, screen: ScreenObservation | None = None) -> str:
+        # Refs are renumbered on every screen, so "tap #42" alone told the model nothing a
+        # step later (live: it re-typed prompts and re-clicked Copy / 'Add a text box'
+        # because it couldn't tell what it had already done). Name the element.
+        what = ""
+        if screen is not None and action.ref is not None:
+            for e in screen.elements:
+                if e.ref == action.ref:
+                    name = (e.text or e.desc or e.resource_id or e.role or "").strip()
+                    what = f" '{name[:50]}'" if name else ""
+                    break
         if action.type == ActionType.TYPE:
-            return f"type '{action.text}' into #{action.ref}"
+            return f"type '{(action.text or '')[:80]}' into #{action.ref}{what}"
         if action.type == ActionType.TAP:
-            return f"tap #{action.ref}"
+            return f"tap #{action.ref}{what}"
         if action.type == ActionType.DOUBLE_TAP:
-            return f"double-tap #{action.ref}"
+            return f"double-tap #{action.ref}{what}"
         if action.type == ActionType.TAP_XY:
             return f"tap ({action.x:.2f},{action.y:.2f})" if action.x is not None else "tap_xy"
         if action.type == ActionType.SCROLL:

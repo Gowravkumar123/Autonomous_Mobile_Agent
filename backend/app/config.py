@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     # NOTE gpt-oss is a reasoning model: hidden reasoning counts toward these caps. Too
     # tight and the answer comes back EMPTY (seen live: intent at 500). The provider
     # retries once with a bigger cap on an empty "length" stop, but keep sane floors.
-    action_max_tokens: int = 900
+    action_max_tokens: int = 1600   # hidden reasoning counts: 900 cut it short on 140-element desktop screens
     intent_max_tokens: int = 900
     plan_max_tokens: int = 900
     # Intent + planning are simple structured calls: "low" reasoning is cheaper and
@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     vision_stuck_max: int = 28      # ...or when stuck, but only up to this element count
     max_elements_in_prompt: int = 55
     desktop_max_elements_in_prompt: int = 140   # desktop/browser pages are read whole
-    history_in_prompt: int = 6
+    history_in_prompt: int = 12     # with element names + outcomes; 6 bare refs caused repeat loops
     # Groq voice models for the assistant (same GROQ_API_KEY).
     groq_tts_model: str = "canopylabs/orpheus-v1-english"   # playai-tts was decommissioned
     groq_tts_voice: str = "troy"        # orpheus: autumn diana hannah austin daniel troy
