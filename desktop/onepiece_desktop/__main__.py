@@ -36,7 +36,8 @@ def save(cfg: dict) -> None:
 
 def default_device_id() -> str:
     host = "".join(ch if ch.isalnum() or ch == "-" else "-" for ch in socket.gethostname().lower())
-    return f"desktop-{host}"[:80]
+    # A hostname like DESKTOP-VP40OV1 already starts with "desktop-": don't double it.
+    return (host if host.startswith("desktop-") else f"desktop-{host}")[:80]
 
 
 def pair(server: str, code: str, device_id: str) -> dict:

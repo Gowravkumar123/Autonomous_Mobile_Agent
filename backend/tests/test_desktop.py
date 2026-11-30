@@ -161,7 +161,15 @@ async def unit_adapter() -> None:
 
         r = await d.run(d.act, {"type": "type", "ref": search["ref"], "text": "Scene"})
         r2 = await d.run(d.act, {"type": "enter"})
-        o = await d.run(d.observe)
+        # The posted Enter is processed asynchronously by the app's message loop: poll briefly
+        # (a single read was intermittently too early).
+        for _ in range(15):
+            o = await d.run(d.observe)
+            if "Results for Scene" in el(o, "resultLabel")["text"]:
+                break
+            await asyncio.sleep(0.2)
+        if not (r["ok"] and r2["ok"] and "Results for Scene" in el(o, "resultLabel")["text"]):
+            print("    DEBUG type:", r, "enter:", r2, "label:", el(o, "resultLabel")["text"])
         check(r["ok"] and r2["ok"] and "Results for Scene" in el(o, "resultLabel")["text"],
               "type (ValuePattern) + enter (posted keys) submits — window still minimized")
         await d.run(d.act, {"type": "tap", "ref": ref(o, "Seat A1")})
@@ -385,8 +393,49 @@ async def e2e() -> None:
         await srv_task
 
 
+def unit_open_app() -> None:
+    """Live (2026-11-30): 'open Chrome' switched to the USER's own Chrome window. An app
+    name must reuse a window the companion launched, or launch a new one."""
+    import onepiece_desktop.uia as uia
+
+    class W:
+        def __init__(self, h, name, pid):
+            self.NativeWindowHandle, self.Name, self.ProcessId = h, name, pid
+    windows = [W(1, "Inbox - Gmail - Google Chrome", 10), W(2, "Untitled - Notepad", 20)]
+    launched = []
+    real_exe, real_popen, real_iswin = uia.exe_of_pid, uia.subprocess.Popen, uia.user32.IsWindow
+    uia.exe_of_pid = lambda pid: {10: "chrome.exe", 20: "notepad.exe", 30: "chrome.exe"}[pid]
+
+    def fake_popen(cmd, shell=False):
+        launched.append(cmd)
+        windows.append(W(3, "New Tab - Google Chrome", 30))
+    uia.subprocess.Popen = fake_popen
+    uia.user32.IsWindow = lambda h: any(w.NativeWindowHandle == h for w in windows)
+    try:
+        d = WindowsDesktop(safety(allowed_processes={"chrome.exe", "notepad.exe"}),
+                           apps={"chrome": "chrome.exe --new-window", "notepad": "notepad.exe"})
+        d._windows = lambda: list(windows)
+        r = d._open_app("Chrome")
+        check(r["ok"] and launched and d.target_hwnd == 3,
+              "'open Chrome' launches a NEW window instead of taking the user's Gmail window")
+        launched.clear()
+        r = d._open_app("Google Chrome")
+        check(r["ok"] and not launched and d.target_hwnd == 3,
+              "...and reuses the window it launched next time")
+        r = d._open_app("Untitled - Notepad")
+        check(r["ok"] and d.target_hwnd == 2, "a SPECIFIC window title still switches to it")
+        r = d._open_app("gmail")
+        check(r["ok"] and d.target_hwnd == 1, "(explicit title of the user's window is honoured)")
+        r = d._open_app("tab")
+        check(not r["ok"], "a vague 3-letter query matches nothing")
+        d.close()
+    finally:
+        uia.exe_of_pid, uia.subprocess.Popen, uia.user32.IsWindow = real_exe, real_popen, real_iswin
+
+
 async def main() -> None:
     unit_safety()
+    unit_open_app()
     await unit_adapter()
     await e2e()
     print(f"\nDESKTOP PASS  ({PASS} checks)")

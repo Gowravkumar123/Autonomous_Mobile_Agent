@@ -130,6 +130,7 @@ class WindowsDesktop:
         self.max_depth = max_depth
         self.screenshots = screenshots
         self.target_hwnd = 0
+        self._launched: dict[str, int] = {}     # app key -> window this companion opened
         self._refs: dict[int, Any] = {}
         self._meta: dict[int, dict] = {}
         self._pool = ThreadPoolExecutor(1, thread_name_prefix="uia", initializer=self._init_com)
@@ -218,11 +219,19 @@ class WindowsDesktop:
         if role in EDITABLE:
             try:
                 password = bool(c.IsPassword)
-                vp = _pattern(c, "ValuePattern")
-                editable = not vp.IsReadOnly
-                value = "" if password else (vp.Value or "")
             except Exception:
-                editable = False
+                password = False
+            vp = _pattern(c, "ValuePattern")
+            if vp is not None:
+                try:
+                    editable = not vp.IsReadOnly
+                    value = "" if password else (vp.Value or "")
+                except Exception:
+                    editable = False
+            elif self.input_mode == "mouse":
+                # Rich-text documents (Windows 11 Notepad) have no ValuePattern; with real
+                # keyboard input allowed they are still typeable (focus + keystrokes).
+                editable = bool(getattr(c, "IsKeyboardFocusable", False))
         clickable = role in CLICKABLE
         checked = None
         if role in ("CheckBox", "RadioButton") or (role == "Button" and _has(c, "TogglePattern")):
@@ -283,7 +292,18 @@ class WindowsDesktop:
                 target = c if c is not None else self._first_editable()
                 if target is None:
                     return {"ok": False, "error": "no editable field to type into"}
-                _pattern(target, "ValuePattern").SetValue(text)
+                vp = _pattern(target, "ValuePattern")
+                if vp is not None and not vp.IsReadOnly:
+                    vp.SetValue(text)
+                elif self.input_mode == "mouse":
+                    # No ValuePattern (rich text / browser omnibox): real keystrokes.
+                    win.SetActive()
+                    target.SetFocus()
+                    import uiautomation as auto
+                    auto.SendKeys(_escape_sendkeys(text), waitTime=0.05)
+                else:
+                    return {"ok": False, "error": "this field only accepts real keystrokes "
+                                                  "(run the companion with --mouse)"}
                 self._last_edit = target
                 return self._settled()
             if t == "enter":
@@ -340,18 +360,30 @@ class WindowsDesktop:
 
     def _scroll(self, c, direction: str) -> dict:
         cands = [c] if c is not None else [x for x in self._refs.values() if _has(x, "ScrollPattern")]
+        import uiautomation as auto
         for x in cands:
             p = _pattern(x, "ScrollPattern")
             if p is None:
                 continue
-            import uiautomation as auto
             big = auto.ScrollAmount.LargeIncrement
             small = auto.ScrollAmount.NoAmount
-            if direction in ("up", "down"):
-                p.Scroll(small, big if direction == "down" else auto.ScrollAmount.LargeDecrement)
-            else:
-                p.Scroll(big if direction == "right" else auto.ScrollAmount.LargeDecrement, small)
-            return self._settled()
+            try:
+                if direction in ("up", "down"):
+                    p.Scroll(small, big if direction == "down" else auto.ScrollAmount.LargeDecrement)
+                else:
+                    p.Scroll(big if direction == "right" else auto.ScrollAmount.LargeDecrement, small)
+                return self._settled()
+            except Exception:
+                break      # e.g. Chrome's page refuses ScrollPattern (COM error, seen live)
+        if self.input_mode == "mouse" and direction in ("up", "down"):
+            # Real wheel over the window's centre (mouse mode only: it moves the pointer).
+            win = self._target()
+            if win is not None:
+                r = win.BoundingRectangle
+                win.SetActive()
+                auto.SetCursorPos((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+                (auto.WheelDown if direction == "down" else auto.WheelUp)(wheelTimes=5)
+                return self._settled()
         return {"ok": False, "error": "nothing scrollable here"}
 
     def _first_editable(self):
@@ -360,20 +392,43 @@ class WindowsDesktop:
                 return self._refs[ref]
         return None
 
+    def _app_key(self, q: str) -> str | None:
+        """Is the query just an APP NAME ("chrome", "Google Chrome", "notepad")?"""
+        q = re.sub(r"^(google|microsoft|windows)\s+", "", q.strip().lower())
+        q = re.sub(r"\s+(app|browser|window)$", "", q)
+        return q if q in self.apps else None
+
     def _open_app(self, name: str) -> dict:
-        """Retarget to an open allowlisted window whose title matches, else launch a
-        configured app. Never changes focus."""
+        """Open an app or switch to a window. Never takes over the user's own windows just
+        because they belong to the same app (live: "open Chrome" grabbed the user's own
+        Chrome window): an APP NAME reuses a window this companion launched, or launches a
+        new one; only a SPECIFIC window title switches to an existing window."""
         q = name.strip().lower()
         if not q:
             return {"ok": False, "error": "open_app needs an app or window name"}
-        for w in self._windows():
-            if q in (w.Name or "").lower() and self.safety.process_allowed(exe_of_pid(w.ProcessId)):
-                self.target_hwnd = w.NativeWindowHandle
+        key = self._app_key(q)
+        if key is not None:
+            hw = self._launched.get(key)
+            if hw and user32.IsWindow(hw):
+                self.target_hwnd = hw
                 return {"ok": True}
-        cmd = self.apps.get(q)
-        if cmd is None:
-            return {"ok": False, "error": f"'{name}' is not open and not a configured app "
-                                          f"(configured: {', '.join(sorted(self.apps)) or 'none'})"}
+            return self._launch(key, name)
+        if len(q) < 4:
+            return {"ok": False, "error": f"'{name}' is too vague to pick a window"}
+        matches = [w for w in self._windows()
+                   if q in (w.Name or "").lower()
+                   and self.safety.process_allowed(exe_of_pid(w.ProcessId))]
+        # Prefer windows this companion opened over the user's own.
+        mine = set(self._launched.values())
+        matches.sort(key=lambda w: w.NativeWindowHandle not in mine)
+        if matches:
+            self.target_hwnd = matches[0].NativeWindowHandle
+            return {"ok": True}
+        return {"ok": False, "error": f"no open window matches '{name}', and it is not a "
+                                      f"configured app ({', '.join(sorted(self.apps)) or 'none'})"}
+
+    def _launch(self, key: str, name: str) -> dict:
+        cmd = self.apps[key]
         before = {w.NativeWindowHandle for w in self._windows()}
         subprocess.Popen(cmd, shell=False)
         for _ in range(40):
@@ -382,8 +437,14 @@ class WindowsDesktop:
                 if w.NativeWindowHandle not in before and \
                         self.safety.process_allowed(exe_of_pid(w.ProcessId)):
                     self.target_hwnd = w.NativeWindowHandle
+                    self._launched[key] = w.NativeWindowHandle
                     return {"ok": True}
         return {"ok": False, "error": f"launched {name} but no allowlisted window appeared"}
+
+
+def _escape_sendkeys(text: str) -> str:
+    """uiautomation.SendKeys treats {} as key names; send everything literally."""
+    return "".join("{" + ch + "}" if ch in "{}" else ch for ch in text)
 
 
 def _pattern(c, name: str):
