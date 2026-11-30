@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ws://127.0.0.1:*;">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zoro</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><img src="../assets/icon.png" alt=""><span>Zoro</span></div>
+  <div class="status" id="status"><span class="dot"></span><span id="statusText">Starting…</span></div>
+  <div class="bar-actions">
+    <button class="ghost" id="settingsBtn" title="Settings">Settings</button>
+  </div>
+</header>
+
+<!-- Pairing -->
+<section id="pairView" class="center hidden">
+  <div class="card pair">
+    <h1>Connect Zoro to your server</h1>
+    <p class="muted">Get a 6-digit pairing code from your OnePiece server (an admin starts pairing).</p>
+    <label>Server address<input id="pairServer" placeholder="http://your-server:8033" autocomplete="off"></label>
+    <label>Pairing code<input id="pairCode" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="off"></label>
+    <button class="primary" id="pairBtn">Connect</button>
+    <p class="error" id="pairError"></p>
+  </div>
+</section>
+
+<!-- Main -->
+<main id="mainView" class="hidden">
+  <section class="chat">
+    <div class="messages" id="messages" aria-live="polite">
+      <div class="empty" id="empty">
+        <h2>What should Zoro do?</h2>
+        <p class="muted">Zoro works on this PC: it opens apps, types, clicks and reads the screen.
+          It asks before using each app for the first time, and before anything sensitive.</p>
+        <div class="examples">
+          <button class="chip-btn">Search the web for the weather in Hyderabad</button>
+          <button class="chip-btn">Open Notepad and write a shopping list: milk, eggs, bread</button>
+          <button class="chip-btn">Open Chrome and find the top news headline today</button>
+        </div>
+      </div>
+    </div>
+    <form class="composer" id="composer">
+      <textarea id="prompt" rows="1" placeholder="Ask Zoro to do something on your PC…"></textarea>
+      <button type="submit" class="primary" id="sendBtn">Send</button>
+      <button type="button" class="danger hidden" id="stopBtn">Stop</button>
+    </form>
+  </section>
+  <aside class="live">
+    <div class="live-head"><span class="label">Live view</span><span class="muted" id="liveApp">No app yet</span></div>
+    <div class="screen" id="screen"><p class="muted" id="screenHint">Zoro shows the app it is using here.</p><img id="screenImg" alt="" class="hidden"></div>
+    <div class="live-step muted" id="liveStep"></div>
+  </aside>
+</main>
+
+<!-- Settings drawer -->
+<aside class="drawer hidden" id="drawer" aria-label="Settings">
+  <div class="drawer-head"><h2>Settings</h2><button class="ghost" id="closeDrawer">Close</button></div>
+  <section>
+    <h3>Connection</h3>
+    <p class="muted" id="connInfo"></p>
+    <button class="ghost" id="repairBtn">Pair with another server</button>
+  </section>
+  <section>
+    <h3>Apps Zoro may always use</h3>
+    <ul class="perms" id="permList"></ul>
+    <p class="muted small">Apps you allowed "always". Remove one to be asked again.</p>
+  </section>
+  <section>
+    <h3>Emergency stop</h3>
+    <p class="muted small">Stops the current task and blocks Zoro from acting until you reset it.
+      Shortcut anywhere: <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Esc</kbd>. Moving the mouse to the
+      top-left screen corner also stops Zoro.</p>
+    <div class="row"><button class="danger" id="killBtn">Engage kill switch</button>
+      <button class="ghost" id="resetKillBtn">Reset</button></div>
+    <p class="small" id="killState"></p>
+  </section>
+</aside>
+
+<script src="app.js"></script>
+</body>
+</html>

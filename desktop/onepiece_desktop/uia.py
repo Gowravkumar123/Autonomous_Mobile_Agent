@@ -342,7 +342,8 @@ class WindowsDesktop:
             return {"ok": False, "error": "no target window"}
         exe = exe_of_pid(win.ProcessId)
         if exe in self.own_exes or not self.safety.process_allowed(exe):
-            return {"ok": False, "error": f"refused: {exe} is not allowed (ask the user)"}
+            return {"ok": False, "error": f"refused: {exe} is not allowed (not on the allowlist and "
+                                          "not allowed by the user)"}
         c = self._refs.get(ref) if ref is not None else None
         meta = self._meta.get(ref, {}) if ref is not None else {}
         if ref is not None and c is None:

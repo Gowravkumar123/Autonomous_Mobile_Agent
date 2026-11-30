@@ -1,0 +1,291 @@
+// Zoro desktop app — UI. Talks only to the local engine (ws://127.0.0.1, secret token).
+// Everything shown comes from the engine; all text is rendered with textContent.
+'use strict';
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const APP_NAMES = {
+    'chrome.exe': 'Google Chrome', 'msedge.exe': 'Microsoft Edge', 'notepad.exe': 'Notepad',
+    'mspaint.exe': 'Paint', 'powershell.exe': 'Windows PowerShell', 'excel.exe': 'Excel',
+    'winword.exe': 'Word', 'code.exe': 'Visual Studio Code', 'explorer.exe': 'File Explorer',
+    'calculatorapp.exe': 'Calculator', 'firefox.exe': 'Firefox', 'outlook.exe': 'Outlook',
+  };
+  const appName = (exe) => APP_NAMES[(exe || '').toLowerCase()] || exe || 'this app';
+
+  let ws = null, hello = null, taskId = '', taskState = '', current = null, reconnectTimer = null;
+
+  // ------------------------------------------------------------------ helpers
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  }
+  function button(label, cls, onClick) {
+    const b = el('button', cls, label);
+    b.type = 'button';
+    b.addEventListener('click', onClick);
+    return b;
+  }
+  function scrollDown() { const m = $('messages'); m.scrollTop = m.scrollHeight; }
+  function send(msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); }
+  function setStatus(kind, text) {
+    $('status').className = 'status ' + kind;
+    $('statusText').textContent = text;
+  }
+  function running() { return taskId && !['COMPLETED', 'FAILED', 'CANCELLED'].includes(taskState); }
+  function syncButtons() {
+    const r = running();
+    $('stopBtn').classList.toggle('hidden', !r);
+    $('sendBtn').classList.toggle('hidden', !!r);
+    $('prompt').disabled = !!r;
+  }
+
+  // ------------------------------------------------------------------ connection
+  async function connect() {
+    clearTimeout(reconnectTimer);
+    const info = await window.zoro.engineInfo();
+    if (!info.port) { setStatus('warn', 'Starting Zoro engine…'); reconnectTimer = setTimeout(connect, 700); return; }
+    ws = new WebSocket(`ws://127.0.0.1:${info.port}/?token=${encodeURIComponent(info.token)}`);
+    ws.onmessage = (e) => { try { handle(JSON.parse(e.data)); } catch (err) { console.error(err); } };
+    ws.onclose = () => { setStatus('bad', 'Engine disconnected — reconnecting…'); reconnectTimer = setTimeout(connect, 1000); };
+  }
+  window.zoro.onEngineStatus((s) => { if (s.ready) connect(); else setStatus('bad', 'Engine stopped — restarting…'); });
+  window.zoro.onCommand((c) => send(c));
+
+  // ------------------------------------------------------------------ events
+  function handle(ev) {
+    switch (ev.type) {
+      case 'hello': return onHello(ev);
+      case 'server':
+        if (ev.auth_rejected) setStatus('bad', 'Server rejected this PC — pair again');
+        else setStatus(ev.connected ? 'ok' : 'warn', ev.connected ? 'Connected' : 'Connecting to server…');
+        return;
+      case 'task': return onTask(ev);
+      case 'step': return onStep(ev);
+      case 'screen': return onScreen(ev);
+      case 'permission_request': return onPermission(ev);
+      case 'approval_request': return onApproval(ev);
+      case 'question': return onQuestion(ev);
+      case 'handoff': return onHandoff(ev);
+      case 'result': return onResult(ev);
+      case 'permissions': return renderPerms(ev.always || []);
+      case 'error': return onError(ev);
+    }
+  }
+
+  function onHello(h) {
+    hello = h;
+    $('pairView').classList.toggle('hidden', h.paired);
+    $('mainView').classList.toggle('hidden', !h.paired);
+    if (!h.paired) { setStatus('warn', 'Not paired'); $('pairServer').value = h.server || ''; }
+    else setStatus(h.connected ? 'ok' : 'warn', h.connected ? 'Connected' : 'Connecting to server…');
+    $('connInfo').textContent = h.paired ? `${h.device_id} → ${h.server}` : 'Not paired';
+    renderPerms(h.permissions || []);
+    $('killState').textContent = h.kill_switch ? `Kill switch ON: ${h.kill_switch}` : 'Kill switch off';
+    if (h.kill_switch) setStatus('bad', 'Kill switch on — reset in Settings');
+    if (h.task_id && !taskId) { taskId = h.task_id; taskState = h.task_state; }
+    syncButtons();
+  }
+
+  function newAgentMessage(prompt) {
+    $('empty').classList.add('hidden');
+    $('messages').appendChild(el('div', 'msg user', prompt));
+    const m = el('div', 'msg agent timeline');   // steps + cards in the order they happen
+    $('messages').appendChild(m);
+    current = { root: m };
+    scrollDown();
+  }
+
+  function onTask(ev) {
+    if (ev.prompt !== undefined) {                 // a new task started
+      taskId = ev.task_id;
+      if (!current || current.taskId !== ev.task_id) newAgentMessage(ev.prompt);
+      current.taskId = ev.task_id;
+      addStep('Started', 'working on it');
+    }
+    taskState = ev.state || taskState;
+    syncButtons();
+  }
+
+  function addStep(head, text) {
+    if (!current) newAgentMessage('');
+    const s = el('div', 'step');
+    if (head) { s.appendChild(el('b', '', head + ' ')); }
+    s.appendChild(document.createTextNode(text || ''));
+    current.root.appendChild(s);
+    $('liveStep').textContent = (head ? head + ': ' : '') + (text || '');
+    scrollDown();
+  }
+
+  const VERBS = { tap: 'Click', tap_xy: 'Click', type: 'Type', enter: 'Enter', scroll: 'Scroll',
+                  swipe: 'Scroll', open_app: 'Open', wait: 'Wait', back: 'Back' };
+  function onStep(ev) {
+    if (ev.kind === 'action') addStep(VERBS[ev.action] || ev.action || 'Step', ev.text);
+    else if (ev.text && !/^(OCR|validate|scroll had)/i.test(ev.text)) addStep('', ev.text);
+  }
+
+  function onScreen(ev) {
+    $('liveApp').textContent = ev.app === 'desktop' ? 'Choosing an app…' : `${appName(ev.app)} — ${ev.title || ''}`;
+    if (ev.image) {
+      $('screenImg').src = 'data:image/jpeg;base64,' + ev.image;
+      $('screenImg').classList.remove('hidden');
+      $('screenHint').classList.add('hidden');
+    }
+  }
+
+  // Cards ---------------------------------------------------------------
+  function card(kind, title, lines) {
+    if (!current) newAgentMessage('');
+    const c = el('div', 'ask ' + (kind || ''));
+    c.appendChild(el('h3', '', title));
+    (lines || []).forEach((l) => { if (l) c.appendChild(el('p', '', l)); });
+    current.root.appendChild(c);
+    scrollDown();
+    return c;
+  }
+  function settle(c, text) {
+    c.classList.add('done');
+    c.querySelectorAll('button, input').forEach((b) => { b.disabled = true; });
+    c.appendChild(el('div', 'decided', text));
+  }
+
+  function onPermission(ev) {
+    const name = appName(ev.exe);
+    const c = card('', `Allow Zoro to use ${name}?`,
+      [`Zoro will be able to see and control ${name} (${ev.exe}) to do your task.`]);
+    const row = el('div', 'row');
+    const decide = (d, label) => () => { send({ type: 'permission', id: ev.id, decision: d }); settle(c, label); };
+    row.appendChild(button('Allow once', 'primary', decide('once', 'Allowed for this task')));
+    row.appendChild(button('Always allow', '', decide('always', 'Always allowed (change in Settings)')));
+    row.appendChild(button('Deny', '', decide('deny', 'Denied')));
+    c.appendChild(row);
+    window.zoro.attention('Zoro needs permission', `Allow Zoro to use ${name}?`);
+  }
+
+  function onApproval(ev) {
+    const pay = (ev.risk_level || 0) >= 4;
+    const lines = [friendlyReason(ev.reason), ev.amount ? `Amount: ₹${ev.amount}` : '',
+      pay ? 'This is a payment or sign-in step. If you approve, Zoro stops and hands it to you — you complete it yourself.'
+          : 'Zoro will do exactly this step if you approve.'];
+    const c = card(pay ? 'danger' : 'warn', ev.title || 'Approval needed', lines);
+    const row = el('div', 'row');
+    row.appendChild(button(pay ? 'Approve and take over' : 'Approve', 'primary', () => {
+      send({ type: 'approval', task_id: ev.task_id, approved: true }); settle(c, 'Approved');
+    }));
+    row.appendChild(button('Deny', '', () => {
+      send({ type: 'approval', task_id: ev.task_id, approved: false }); settle(c, 'Denied');
+    }));
+    c.appendChild(row);
+    window.zoro.attention('Zoro needs your approval', ev.reason || ev.title || 'Approval needed');
+  }
+
+  // "financial action: 'proceed to pay  paybtn'" -> "Zoro wants to press: Proceed to pay"
+  function friendlyReason(reason) {
+    if (!reason) return '';
+    const m = /^(financial action|external commitment):\s*'?(.*?)'?$/i.exec(reason);
+    if (!m) return reason;
+    let label = m[2].split(/\s{2,}/)[0].trim();
+    label = label.charAt(0).toUpperCase() + label.slice(1);
+    return label ? `Zoro wants to press: ${label}` : reason;
+  }
+
+  function onQuestion(ev) {
+    const qs = (ev.questions || []).join(' ');
+    const c = card('', 'Zoro has a question', [qs]);
+    const choices = (ev.choices || [])[0] || [];
+    const row = el('div', 'row');
+    const answer = (text) => { send({ type: 'answer', task_id: ev.task_id, text }); settle(c, `You answered: ${text}`); };
+    choices.forEach((ch) => row.appendChild(button(ch, '', () => answer(ch))));
+    const input = el('input');
+    input.placeholder = 'Type an answer…';
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && input.value.trim()) answer(input.value.trim()); });
+    row.appendChild(input);
+    row.appendChild(button('Answer', 'primary', () => { if (input.value.trim()) answer(input.value.trim()); }));
+    c.appendChild(row);
+    window.zoro.attention('Zoro has a question', qs);
+  }
+
+  function onHandoff(ev) {
+    const c = card('danger', 'Your turn', [ev.summary || '',
+      'Finish this step yourself (for example the payment), then press Done so Zoro can continue.']);
+    c.appendChild(button('Done — continue', 'primary', () => { send({ type: 'resume' }); settle(c, 'Resumed'); }));
+    window.zoro.attention('Your turn', 'Finish the step, then press Done in Zoro');
+  }
+
+  function onResult(ev) {
+    taskState = ev.state;
+    const failed = ev.state === 'FAILED' || ev.state === 'CANCELLED';
+    const r = el('div', 'result' + (failed ? ' failed' : ''));
+    const tag = { COMPLETED: 'Done', WAITING_FOR_USER: 'Result', FAILED: 'Could not finish', CANCELLED: 'Stopped' }[ev.state] || ev.state;
+    r.appendChild(el('div', 'tag', tag));
+    r.appendChild(el('div', '', ev.text || ''));
+    if (!current) newAgentMessage('');
+    current.root.appendChild(r);
+    if (ev.state === 'WAITING_FOR_USER') taskState = 'COMPLETED';   // answer delivered
+    current = null;
+    syncButtons();
+    scrollDown();
+    $('prompt').focus();
+  }
+
+  function onError(ev) {
+    if ($('pairView').classList.contains('hidden')) {
+      if (!current) newAgentMessage('');
+      current.root.appendChild(el('div', 'result failed', ev.message));
+      scrollDown();
+    } else {
+      $('pairError').textContent = ev.message;
+    }
+    $('pairBtn').disabled = false;
+  }
+
+  function renderPerms(list) {
+    const ul = $('permList');
+    ul.textContent = '';
+    if (!list.length) { ul.appendChild(el('li', 'muted', 'None yet')); return; }
+    list.forEach((exe) => {
+      const li = el('li');
+      li.appendChild(el('span', '', `${appName(exe)} (${exe})`));
+      li.appendChild(button('Remove', 'ghost', () => send({ type: 'permission_revoke', exe })));
+      ul.appendChild(li);
+    });
+  }
+
+  // ------------------------------------------------------------------ UI actions
+  $('composer').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const p = $('prompt').value.trim();
+    if (!p || running()) return;
+    $('prompt').value = '';
+    send({ type: 'start_task', prompt: p });
+  });
+  $('prompt').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('composer').requestSubmit(); }
+  });
+  $('prompt').addEventListener('input', () => {
+    const t = $('prompt'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 160) + 'px';
+  });
+  document.querySelectorAll('.chip-btn').forEach((b) => b.addEventListener('click', () => {
+    $('prompt').value = b.textContent; $('prompt').focus();
+  }));
+  $('stopBtn').addEventListener('click', () => { send({ type: 'stop' }); addStep('Stop', 'requested by you'); });
+  $('pairBtn').addEventListener('click', () => {
+    $('pairError').textContent = '';
+    const server = $('pairServer').value.trim(), code = $('pairCode').value.trim();
+    if (!/^https?:\/\//.test(server)) { $('pairError').textContent = 'Enter the server address, e.g. http://host:8033'; return; }
+    if (!/^\d{6}$/.test(code)) { $('pairError').textContent = 'The pairing code has 6 digits.'; return; }
+    $('pairBtn').disabled = true;
+    send({ type: 'pair', server, code });
+  });
+  $('settingsBtn').addEventListener('click', () => { $('drawer').classList.remove('hidden'); send({ type: 'permissions_list' }); });
+  $('closeDrawer').addEventListener('click', () => $('drawer').classList.add('hidden'));
+  $('killBtn').addEventListener('click', () => send({ type: 'kill' }));
+  $('resetKillBtn').addEventListener('click', () => send({ type: 'reset_kill' }));
+  $('repairBtn').addEventListener('click', () => {
+    $('drawer').classList.add('hidden');
+    $('mainView').classList.add('hidden');
+    $('pairView').classList.remove('hidden');
+  });
+
+  connect();
+})();
