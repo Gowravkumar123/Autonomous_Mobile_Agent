@@ -106,7 +106,12 @@ PLAN_SYSTEM = (
     "imperative phrase describing a sub-goal (not a raw tap). Mark the step at which a "
     "sensitive boundary (payment / final submission / authentication) is reached. Reply "
     'as JSON: `steps` (array of strings), `approval_boundary` (string describing the '
-    "point to stop at and hand control to the user)."
+    "point to stop at and hand control to the user). "
+    "Do NOT plan steps that ask the user for preferences, wording, style or other details "
+    "you can choose sensibly yourself (e.g. a greeting card's text or tone) — pick good "
+    "defaults and do the work. If the goal names an app, website or tool to use ('using "
+    "ChatGPT', 'in Canva', 'on WhatsApp'), the plan MUST go through that app (ChatGPT = "
+    "chatgpt.com / the ChatGPT app: type the request into its message box and send it)."
 )
 
 

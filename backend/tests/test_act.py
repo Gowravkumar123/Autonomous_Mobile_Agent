@@ -196,10 +196,48 @@ async def no_progress_guard() -> None:
     check(task.state == TaskState.CANCELLED and n["i"] <= 8, "answer 'stop' -> task stops")
 
 
+async def answered_question_reaches_model() -> None:
+    """Live ('...pamphlet using chatgpt'): the user answered 3 times and the model kept
+    asking — the answer never reached its history. It must, with a 'continue' nudge."""
+    devices = DeviceRegistry()
+    c = AgentController(LLMRouter(Settings(groq_api_key="", gemini_api_key="")),
+                        PolicyEngine(0), devices, TaskStore(), MemoryManager())
+    dev = FrozenScreen()
+    devices.add(dev)                                   # type: ignore[arg-type]
+    seen: list[tuple[list[str], str]] = []
+
+    async def decide(task, skill, screen, feedback=""):
+        seen.append((list(task.history), feedback))
+        if len(seen) == 1:
+            return AgentAction(type=ActionType.ASK_USER, text="Which tone should it have?",
+                               options=["Warm", "Funny"], thought="need tone")
+        return AgentAction(type=ActionType.DONE, text="done", thought="finished")
+    c._decide = decide
+    task = Task(prompt="make a pamphlet", device_id="desktop-frozen", executor="desktop",
+                goal="pamphlet", skill="generic", plan=["write it"])
+    c.store.create(task)
+
+    async def user():
+        while True:
+            fut = c._answers.get(task.id)
+            if fut is not None and not fut.done():
+                c.resolve_answer(task.id, {"clarification_answer": "Warm"})
+                return
+            await asyncio.sleep(0.05)
+    helper = asyncio.create_task(user())
+    await asyncio.wait_for(c._execute_phase(task), 60)
+    helper.cancel()
+    hist, fb = seen[1]
+    check(any("Which tone" in h and "'Warm'" in h for h in hist),
+          "the user's answer is in the history the model reads (question -> answer)")
+    check("'Warm'" in fb and "do NOT ask" in fb, "...with feedback to continue, not ask again")
+
+
 async def main() -> None:
     await scroll_fallback()
     await answer_in_summary()
     await no_progress_guard()
+    await answered_question_reaches_model()
     jwt_leeway()
     print(f"\nACT PASS  ({PASS} checks)")
 

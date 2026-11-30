@@ -93,6 +93,9 @@ class AgentState(TypedDict, total=False):
     screen: Optional[ScreenObservation]   # latest observation
     action: Optional[AgentAction]         # latest decided tool (Thought + Action)
     feedback: str                         # reflection injected into the next reason step
+    next_feedback: str                    # set by ACT for the NEXT reason step (validate
+                                          # resets `feedback` each cycle, so act's must ride
+                                          # through here — live, "do not ask again" was lost)
     react_attempts: int                   # consecutive no-effect reflections (<= MAX)
     blind: int                            # consecutive blank/secure screens
     disconnects: int                      # consecutive device drops
@@ -250,7 +253,8 @@ def build_react_graph(controller):
         task: Task = state["task"]
         skill = state["skill"]
         screen: ScreenObservation = state["screen"]
-        updates: dict = {"feedback": "", "pending_validate": False}
+        updates: dict = {"feedback": state.get("next_feedback", ""), "next_feedback": "",
+                         "pending_validate": False}
 
         react_attempts = state.get("react_attempts", 0)
         action: Optional[AgentAction] = state.get("action")
@@ -331,7 +335,11 @@ def build_react_graph(controller):
         stall = state.get("stall", 0) + 1 if mark == state.get("progress_mark", -1) else 0
         updates["progress_mark"], updates["stall"] = mark, stall
         if stall >= STALL_LIMIT:
-            task.summary = c._summarize(task, success=False)
+            # Live: the app showed the goal text + "(clarification_answer=...)" as the
+            # RESULT, which read like the task had done something. Say what happened.
+            task.summary = ("[UNVERIFIED] I stopped: my last steps made no progress "
+                            f"(last: {task.history[-1] if task.history else 'nothing done yet'}). "
+                            "Try again with a more specific request.")
             task.log("note", f"no progress for {stall} cycles — stopping to save cost")
             task.set_state(TaskState.WAITING_FOR_USER,
                            f"no progress for {stall} steps — stopped (please check)")
@@ -461,7 +469,7 @@ def build_react_graph(controller):
                 task.log("note", "skipped a redundant confirmation question (platform approval "
                                  "still applies) — proceeding")
                 return {"status": "run", "pending_validate": False,
-                        "feedback": "Do NOT ask for confirmation — the user already requested "
+                        "next_feedback": "Do NOT ask for confirmation — the user already requested "
                                     "this, and the platform asks for approval itself where "
                                     "needed. Perform the action now with call_tool / the "
                                     "matching action."}
@@ -472,7 +480,7 @@ def build_react_graph(controller):
             if asked >= MAX_QUESTIONS:
                 task.log("note", f"question cap ({MAX_QUESTIONS}) reached — not asking again")
                 return {"status": "run", "pending_validate": False,
-                        "feedback": "You have asked the user enough. Do not ask again: make a "
+                        "next_feedback": "You have asked the user enough. Do not ask again: make a "
                                     "sensible choice yourself and proceed, or `fail` if truly "
                                     "blocked."}
             facts = await c._ask_user(task, [action.text or "I need more information."],
@@ -481,6 +489,19 @@ def build_react_graph(controller):
                 task.set_state(TaskState.CANCELLED, "cancelled")
                 return {"status": "cancelled"}
             task.facts.update(facts or {})
+            # Live: the answer only landed in KNOWN FACTS as an anonymous
+            # 'clarification_answer' (overwritten by the next one) and the model asked the
+            # same question 4 times. Put the Q -> A pair in the history it reads, and say
+            # plainly that it is answered.
+            reply = str((facts or {}).get("clarification_answer", "")).strip()
+            if reply:
+                q = (action.text or "")[:120]
+                task.history.append(f"asked the user {q!r} -> user answered {reply!r}")
+                task.facts[f"user_answer_{len(task.history)}"] = reply
+                return {"status": "run", "pending_validate": False,
+                        "next_feedback": f"The user answered your question: {reply!r}. That settles "
+                                    "it — do NOT ask about it again. Continue the task now with "
+                                    "the next real action (choose any other details yourself)."}
             return {"status": "run", "pending_validate": False, "feedback": ""}
 
         device = await c._await_device(task)
@@ -557,7 +578,7 @@ def build_react_graph(controller):
                                           "screen changed after approval (target/amount differ)")
                     task.approvals_granted -= 1
                     return {"status": "run", "pending_validate": False,
-                            "feedback": "The screen changed after the user approved; re-check "
+                            "next_feedback": "The screen changed after the user approved; re-check "
                                         "it and request approval again if still needed."}
                 await c._act(device, action, task)  # Level 3 approved and still valid
                 return {"status": "run", "last_sig": _screen_sig(fresh), "pending_validate": True}
