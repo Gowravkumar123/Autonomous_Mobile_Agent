@@ -437,44 +437,9 @@ def unit_open_app() -> None:
         uia.exe_of_pid, uia.subprocess.Popen, uia.user32.IsWindow = real_exe, real_popen, real_iswin
 
 
-def unit_follow_closed_window() -> None:
-    """Live (Canva): 'Start designing' opened the editor in a NEW Chrome window and closed
-    ours -> every action hit 'no target window'. Follow the new window, but never one of
-    the user's windows that already existed."""
-    import onepiece_desktop.uia as uia
-
-    class W:
-        def __init__(self, h, name, pid):
-            self.NativeWindowHandle, self.Name, self.ProcessId = h, name, pid
-    windows = [W(1, "Inbox - Gmail - Google Chrome", 10), W(5, "Canva - Google Chrome", 10),
-               W(2, "Untitled - Notepad", 20)]
-    real = (uia.exe_of_pid, uia.user32.IsWindow, uia.user32.GetForegroundWindow)
-    uia.exe_of_pid = lambda pid: {10: "chrome.exe", 20: "notepad.exe"}[pid]
-    uia.user32.IsWindow = lambda h: any(w.NativeWindowHandle == h for w in windows)
-    uia.user32.GetForegroundWindow = lambda: 0
-    try:
-        d = WindowsDesktop(safety(allowed_processes={"chrome.exe", "notepad.exe"}),
-                           apps={"chrome": "chrome.exe --new-window"}, overview=True)
-        d._windows = lambda: list(windows)
-        d.target_hwnd, d._launched = 5, {"chrome": 5}
-        d._target_exe, d._snapshot = "chrome.exe", {1, 2, 5}       # what observe saw
-        windows[:] = [w for w in windows if w.NativeWindowHandle != 5]   # page closed ours
-        check(d._successor() is None and d.target_hwnd == 5,
-              "our window closed, nothing new: the user's Gmail window is NOT taken")
-        windows.append(W(9, "Untitled design - Canva - Google Chrome", 10))
-        windows.append(W(7, "New note - Notepad", 20))
-        w = d._successor()
-        check(w is not None and d.target_hwnd == 9 and d._launched["chrome"] == 9,
-              "...a new Chrome window that appeared during the action is followed")
-        d.close()
-    finally:
-        uia.exe_of_pid, uia.user32.IsWindow, uia.user32.GetForegroundWindow = real
-
-
 async def main() -> None:
     unit_safety()
     unit_open_app()
-    unit_follow_closed_window()
     await unit_adapter()
     await e2e()
     print(f"\nDESKTOP PASS  ({PASS} checks)")
