@@ -41,7 +41,9 @@ COMMIT_ACTION = [
     "place request", "cancel order", "request refund", "confirm",
 ]
 # Field labels we must NEVER type into.
-SECRET_FIELDS = ["otp", "pin", "cvv", "password", "card number", "security code"]
+SECRET_FIELDS = ["otp", "pin", "cvv", "password", "card number", "security code",
+                 "pincode", "mpin", "upi pin", "passcode", "passwd", "verification code",
+                 "one time password"]
 
 APPROVE = ActionType.REQUEST_APPROVAL
 
@@ -73,7 +75,10 @@ class PolicyEngine:
         # (b) Never type secrets, even if asked to.
         if action.type == ActionType.TYPE:
             target = _element_label(action.ref, screen)
-            if _contains(target, SECRET_FIELDS) or _contains(action.text or "", SECRET_FIELDS):
+            # Whole words: live, typing "...love and happiness" hit "pin" inside "happiness"
+            # and raised a false payment/password hand-over ("shopping", "spinner" too).
+            if _contains_word(target, SECRET_FIELDS) or \
+                    _contains_word((action.text or "").lower(), SECRET_FIELDS):
                 return self._as_approval(
                     action, 4, "field requires a secret (OTP/PIN/CVV/password)", screen_text)
 

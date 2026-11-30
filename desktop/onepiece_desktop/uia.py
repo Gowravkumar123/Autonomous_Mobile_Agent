@@ -29,9 +29,11 @@ from .safety import Safety
 
 log = logging.getLogger("onepiece.desktop")
 
-user32 = ctypes.windll.user32
-gdi32 = ctypes.windll.gdi32
-kernel32 = ctypes.windll.kernel32
+# PRIVATE DLL instances: argtypes/restype set below must not leak into other libraries
+# (uiautomation shares ctypes.windll.user32 — a global GetAncestor prototype broke it).
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
 WM_KEYDOWN, WM_KEYUP, WM_CHAR, VK_RETURN = 0x0100, 0x0101, 0x0102, 0x0D
 
@@ -39,6 +41,8 @@ WM_KEYDOWN, WM_KEYUP, WM_CHAR, VK_RETURN = 0x0100, 0x0101, 0x0102, 0x0D
 _H = ctypes.c_void_p
 for _fn, _res, _args in (
         (user32.GetWindowDC, _H, [_H]), (user32.ReleaseDC, ctypes.c_int, [_H, _H]),
+        (user32.WindowFromPoint, _H, [wt.POINT]), (user32.GetAncestor, _H, [_H, wt.UINT]),
+        (user32.GetForegroundWindow, _H, []),
         (user32.PrintWindow, wt.BOOL, [_H, _H, wt.UINT]),
         (user32.PostMessageW, wt.BOOL, [_H, wt.UINT, wt.WPARAM, wt.LPARAM]),
         (gdi32.CreateCompatibleDC, _H, [_H]),
@@ -326,6 +330,9 @@ class WindowsDesktop:
                 self._walk(doc, 1, page_ref, out)
             finally:
                 self.max_depth, self.max_elements = saved
+            for r in range(page_ref + 1, len(out)):   # mark web-page elements
+                if r in self._meta:
+                    self._meta[r]["web"] = True
         return url
 
     def _walk(self, ctl, depth: int, parent: int, out: list[dict]) -> None:
@@ -484,6 +491,13 @@ class WindowsDesktop:
         return {"ok": True}
 
     def _tap(self, c, meta: dict) -> dict:
+        log.debug("tap: web=%s mode=%s", meta.get("web"), self.input_mode)
+        if meta.get("web") and self.input_mode == "mouse":
+            # Web apps (live: Canva) ignore UIA's Invoke / default action — they only react
+            # to real pointer events. Scroll the element into view, then a real click.
+            r = self._web_click(c)
+            if r is not None:
+                return r
         for pattern, call in (("InvokePattern", lambda p: p.Invoke()),
                               ("TogglePattern", lambda p: p.Toggle()),
                               ("SelectionItemPattern", lambda p: p.Select()),
@@ -501,6 +515,51 @@ class WindowsDesktop:
             return self._settled()
         return {"ok": False, "error": f"'{meta.get('label', '?')}' has no automation pattern "
                                       "(set input_mode=mouse to allow real clicks)"}
+
+    def _web_click(self, c) -> dict | None:
+        """Real click at the centre of a web element (None = couldn't, use patterns)."""
+        sip = _pattern(c, "ScrollItemPattern")
+        if sip is not None:
+            try:
+                sip.ScrollIntoView()
+                time.sleep(0.15)
+            except Exception:
+                pass
+        win = self._target()
+        try:
+            r = c.BoundingRectangle
+            wr = win.BoundingRectangle if win is not None else None
+        except Exception as e:
+            log.info("web click skipped: no bounds (%s)", e)
+            return None
+        if r.width() <= 0 or r.height() <= 0:
+            log.info("web click skipped: element has no size")
+            return None
+        cx, cy = (r.left + r.right) // 2, (r.top + r.bottom) // 2
+        if wr is not None and not (wr.left <= cx <= wr.right and wr.top <= cy <= wr.bottom):
+            log.info("web click skipped: (%s,%s) is outside the window", cx, cy)
+            return None                                 # not on screen: don't click blind
+        import uiautomation as auto
+        if win is None:
+            log.info("web click skipped: no target window")
+            return None
+        if user32.GetForegroundWindow() != win.NativeWindowHandle:
+            win.SetActive()
+            time.sleep(0.3)                     # let the window finish coming forward
+        # Never let a real click land on ANOTHER window: the target must be in front and
+        # be the window under that point (Windows can refuse to bring it forward).
+        hwnd = win.NativeWindowHandle
+        under = user32.GetAncestor(ctypes.c_void_p(user32.WindowFromPoint(wt.POINT(cx, cy))), 2)
+        if user32.GetForegroundWindow() != hwnd or under != hwnd:
+            log.info("web click skipped: target %s, foreground %s, under point %s",
+                     hwnd, user32.GetForegroundWindow(), under)
+            return None
+        # Like a person: move onto the element first, then click. A click with no prior
+        # pointer move was intermittently ignored by Chrome (no hover/pointer target yet).
+        auto.SetCursorPos(cx, cy)
+        time.sleep(0.15)
+        auto.Click(cx, cy, waitTime=0.25)
+        return self._settled()
 
     def _scroll(self, c, direction: str) -> dict:
         cands = [c] if c is not None else [x for x in self._refs.values() if _has(x, "ScrollPattern")]

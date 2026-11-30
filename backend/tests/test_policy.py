@@ -131,6 +131,22 @@ def test_ocr_word_match_does_not_flag_display_or_paytm():
     assert d.allow, d.reason
 
 
+def test_secret_words_match_whole_words_only():
+    """Live (Canva): typing '...love and happiness' was treated as a PIN field ('pin' in
+    'happiness'). Real secret fields must still be caught."""
+    pe = PolicyEngine(spend_threshold=0)
+    normal = _screen(UiElement(ref=0, role="EditText", desc="Message", editable=True))
+    for text in ("Wishing you a lifetime of love and happiness together.", "shopping list",
+                 "spinning wheel", "Hotpot recipes", "typing practice"):
+        d = pe.evaluate(AgentAction(type=ActionType.TYPE, ref=0, text=text), normal)
+        assert d.allow and not d.needs_approval, (text, d.reason)
+    for label in ("Enter OTP", "UPI PIN", "Password", "pincode", "otp_input", "Enter MPIN",
+                  "Card number", "Verification code"):
+        scr = _screen(UiElement(ref=0, role="EditText", desc=label, editable=True))
+        d = pe.evaluate(AgentAction(type=ActionType.TYPE, ref=0, text="1234"), scr)
+        assert d.needs_approval and d.risk_level == 4, label
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
