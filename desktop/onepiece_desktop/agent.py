@@ -29,8 +29,14 @@ class DesktopAgent:
     def __init__(self, server: str, device_id: str, token: str, desktop: WindowsDesktop,
                  safety: Safety, *, handoff_timeout_s: float = 300.0,
                  resume_file: Path | None = None,
-                 on_push: Callable[[dict], Awaitable[None] | None] | None = None):
+                 on_push: Callable[[dict], Awaitable[None] | None] | None = None,
+                 gate: Callable[[dict | None], Awaitable[str]] | None = None,
+                 on_screen: Callable[[dict], Awaitable[None] | None] | None = None):
         self.server = server.rstrip("/")
+        # gate(action | None) runs before every observe/act: the desktop app asks the user
+        # to allow an app the first time it would be touched. Returns "" or a refusal.
+        self.gate = gate
+        self.on_screen = on_screen
         self.device_id = device_id
         self.token = token
         self.desktop = desktop
@@ -103,7 +109,14 @@ class DesktopAgent:
         t = msg.get("type")
         try:
             if t == "observe":
-                payload: dict[str, Any] = {"screen": await self.desktop.run(self.desktop.observe)}
+                if self.gate is not None:
+                    await self.gate(None)
+                screen = await self.desktop.run(self.desktop.observe)
+                payload: dict[str, Any] = {"screen": screen}
+                if self.on_screen is not None:
+                    r = self.on_screen(screen)
+                    if asyncio.iscoroutine(r):
+                        await r
             elif t == "act":
                 payload = await self._act(msg.get("action") or {})
             elif t == "handoff":
@@ -122,8 +135,11 @@ class DesktopAgent:
         entry = {"event": "act", "type": kind, "ref": action.get("ref"),
                  "thought": (action.get("thought") or "")[:200]}
         reason = self.safety.check_kill()
+        refused = "" if reason or self.gate is None else await self.gate(action)
         if reason:
             res = {"ok": False, "halt": True, "error": f"kill switch engaged: {reason}"}
+        elif refused:
+            res = {"ok": False, "error": refused}
         elif time.monotonic() < self._handoff_until:
             res = {"ok": False, "error": "the user is completing a step — waiting"}
         else:

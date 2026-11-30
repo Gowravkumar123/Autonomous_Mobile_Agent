@@ -24,3 +24,7 @@ Thumbs.db
 .vscode/
 # Open-source embedding model cache (downloaded on first start)
 backend/models/
+
+# Zoro desktop app (Electron)
+desktop/app/node_modules/
+desktop/app/dist/

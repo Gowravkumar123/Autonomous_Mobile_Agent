@@ -130,6 +130,12 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--window", help="regex of the window title to drive (default: foreground)")
     r.add_argument("--allow", action="append", help="extra allowlisted exe (repeatable)")
     r.add_argument("--mouse", action="store_true", help="allow real mouse/keyboard input")
+    sv = sub.add_parser("serve", help="run the engine for the Zoro desktop app")
+    sv.add_argument("--port", type=int, default=0, help="local port (0 = pick a free one)")
+    sv.add_argument("--token", default=os.environ.get("ZORO_ENGINE_TOKEN", ""),
+                    help="secret the app must present (or ZORO_ENGINE_TOKEN)")
+    sv.add_argument("--background-only", action="store_true",
+                    help="never use the real mouse/keyboard (UI Automation patterns only)")
     sub.add_parser("stop", help="engage the kill switch (creates the STOP file)")
     sub.add_parser("reset", help="clear the kill switch")
     args = ap.parse_args(argv)
@@ -143,6 +149,12 @@ def main(argv: list[str] | None = None) -> None:
         if not cfg.get("token"):
             raise SystemExit("not paired — run `python -m onepiece_desktop pair ...` first")
         asyncio.run(run(cfg, args))
+    elif args.cmd == "serve":
+        if not args.token:
+            raise SystemExit("serve needs --token (or ZORO_ENGINE_TOKEN)")
+        from .engine import serve
+        asyncio.run(serve(args.port, args.token, HOME,
+                          "patterns" if args.background_only else "mouse"))
     elif args.cmd == "stop":
         Safety().stop_file.parent.mkdir(parents=True, exist_ok=True)
         Safety().stop_file.touch()

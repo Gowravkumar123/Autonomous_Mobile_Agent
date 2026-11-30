@@ -1,0 +1,487 @@
+"""
+Zoro desktop ENGINE — the local brain-side of the Zoro desktop app (Electron UI).
+
+It is the desktop companion plus everything a ChatGPT/Claude-style desktop agent needs:
+  - a LOCAL control link for the app (WebSocket on 127.0.0.1, secret token);
+  - start tasks from the PC ("search the web for ..."), run them through the server's
+    agent (same ReAct loop, policy gate and approvals as the phone);
+  - PER-APP PERMISSION: the first time Zoro would touch an app, the app asks
+    "Allow Zoro to use Chrome?"  Allow once (this task) / Always / Deny;
+  - approval cards for sensitive steps, questions, payment hand-over, a STOP button and
+    the local kill switch; live steps + screenshots of the app Zoro is using.
+
+Nothing here can approve anything by itself: approvals and permissions only ever come
+from the user's click in the app (or time out as "not allowed").
+
+Local protocol (JSON over ws://127.0.0.1:<port>/?token=<token>):
+  engine -> app : hello, server, task, step, screen, permission_request, approval_request,
+                  question, handoff, result, permissions, error
+  app -> engine : pair, start_task, stop, permission, approval, answer, resume,
+                  kill, reset_kill, permissions_list, permission_revoke
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import secrets
+import shutil
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from .safety import HOME, Safety
+
+log = logging.getLogger("onepiece.engine")
+
+OWN_EXES = ("zoro.exe", "electron.exe", "zoro desktop.exe")
+PERMISSION_TIMEOUT_S = 50.0      # < the server's 60 s act/observe timeout
+SCREEN_MIN_INTERVAL_S = 0.8
+
+
+def default_apps() -> dict[str, str]:
+    """Apps Zoro can open by name. Browsers open a NEW window (never the user's tabs)."""
+    apps = {"notepad": r"C:\Windows\System32\notepad.exe",
+            "paint": r"C:\Windows\System32\mspaint.exe"}
+    for name, rel in (("chrome", r"Google\Chrome\Application\chrome.exe"),
+                      ("edge", r"Microsoft\Edge\Application\msedge.exe")):
+        for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),
+                     os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                     os.environ.get("LOCALAPPDATA", "")):
+            path = Path(base) / rel
+            if base and path.is_file():
+                apps[name] = f'"{path}" --new-window about:blank'
+                break
+    return apps
+
+
+class PermissionStore:
+    """Per-app permissions. 'always' persists in permissions.json; 'once' lasts for the
+    current task only. Denials are never persisted — Zoro asks again next time."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.always: set[str] = set()
+        self.once: set[str] = set()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.always = {e.lower() for e, v in data.items() if v == "always"}
+        except (FileNotFoundError, ValueError):
+            pass
+
+    def allowed(self) -> set[str]:
+        return self.always | self.once
+
+    def grant(self, exe: str, decision: str) -> None:
+        exe = exe.lower()
+        if decision == "always":
+            self.always.add(exe)
+            self._save()
+        elif decision == "once":
+            self.once.add(exe)
+
+    def revoke(self, exe: str) -> None:
+        self.always.discard(exe.lower())
+        self.once.discard(exe.lower())
+        self._save()
+
+    def new_task(self) -> None:
+        self.once.clear()
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps({e: "always" for e in sorted(self.always)}, indent=2),
+                             encoding="utf-8")
+
+
+class Engine:
+    def __init__(self, home: Path = HOME, port: int = 0, token: str = "",
+                 input_mode: str = "mouse"):
+        self.home = Path(home)
+        self.port = port
+        self.token = token or secrets.token_urlsafe(24)
+        self.input_mode = input_mode
+        self.cfg_path = self.home / "desktop.json"
+        self.cfg: dict = self._load_cfg()
+        self.perms = PermissionStore(self.home / "permissions.json")
+        self.safety = Safety(allowed_processes=set(), workspaces=[self.home / "workspace"],
+                             log_path=self.home / "desktop-actions.jsonl",
+                             stop_file=self.home / "STOP")
+        self._sync_allowed()
+        self.desktop = None
+        self.agent = None
+        self._agent_task: asyncio.Task | None = None
+        self._events_task: asyncio.Task | None = None
+        self.clients: set = set()
+        self.task_id = ""
+        self.task_state = ""
+        self._perm_pending: dict[str, asyncio.Future] = {}
+        self._perm_requests: dict[str, tuple[str, asyncio.Future]] = {}
+        self._denied: set[str] = set()
+        self._last_screen = 0.0
+        self.server_ws = None
+
+    # ------------------------------------------------------------------ #
+    # config / pairing
+    # ------------------------------------------------------------------ #
+    def _load_cfg(self) -> dict:
+        try:
+            return json.loads(self.cfg_path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return {}
+
+    def _save_cfg(self) -> None:
+        self.cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        self.cfg_path.write_text(json.dumps(self.cfg, indent=2), encoding="utf-8")
+
+    @property
+    def paired(self) -> bool:
+        return bool(self.cfg.get("token") and self.cfg.get("server"))
+
+    def _sync_allowed(self) -> None:
+        self.safety.allowed_processes = self.perms.allowed()
+
+    async def pair(self, server: str, code: str, device_id: str = "") -> None:
+        import httpx
+
+        from .__main__ import default_device_id
+        server = server.strip().rstrip("/")
+        device_id = device_id or self.cfg.get("device_id") or default_device_id()
+        async with httpx.AsyncClient(timeout=20) as c:
+            r = await c.post(server + "/v1/devices/pair",
+                             json={"code": code.strip(), "device_id": device_id})
+        if r.status_code != 200:
+            try:
+                detail = r.json().get("detail", r.text)
+            except ValueError:
+                detail = r.text
+            raise RuntimeError(f"pairing failed: {detail}")
+        self.cfg.update({"server": server, "device_id": device_id, "token": r.json()["token"]})
+        self._save_cfg()
+        await self._start_agent()
+
+    # ------------------------------------------------------------------ #
+    # lifecycle
+    # ------------------------------------------------------------------ #
+    async def start(self) -> int:
+        import websockets
+        for w in self.safety.workspaces:
+            w.mkdir(parents=True, exist_ok=True)
+        self.server_ws = await websockets.serve(self._ui_handler, "127.0.0.1", self.port,
+                                                max_size=4 * 1024 * 1024)
+        self.port = self.server_ws.sockets[0].getsockname()[1]
+        if self.paired:
+            await self._start_agent()
+        return self.port
+
+    async def stop(self) -> None:
+        if self.agent is not None:
+            await self.agent.close()
+        for t in (self._agent_task, self._events_task):
+            if t is not None:
+                t.cancel()
+        if self.desktop is not None:
+            self.desktop.close()
+        if self.server_ws is not None:
+            self.server_ws.close()
+
+    async def _start_agent(self) -> None:
+        from .agent import DesktopAgent
+        from .uia import WindowsDesktop
+        if self.agent is not None:
+            await self.agent.close()
+            if self._agent_task:
+                self._agent_task.cancel()
+        if self.desktop is None:
+            self.desktop = WindowsDesktop(
+                self.safety, input_mode=self.input_mode,
+                apps=self.cfg.get("apps") or default_apps(), overview=True,
+                own_exes=OWN_EXES + tuple(self.cfg.get("own_exes") or ()))
+        self.agent = DesktopAgent(self.cfg["server"], self.cfg["device_id"], self.cfg["token"],
+                                  self.desktop, self.safety, on_push=self._on_push,
+                                  gate=self._gate, on_screen=self._on_screen)
+        self._agent_task = asyncio.create_task(self._run_agent())
+
+    async def _run_agent(self) -> None:
+        connected = asyncio.create_task(self._watch_connection())
+        try:
+            await self.agent.run_forever()
+        finally:
+            connected.cancel()
+            await self.emit({"type": "server", "connected": False,
+                             "auth_rejected": self.agent.auth_rejected})
+
+    async def _watch_connection(self) -> None:
+        last = None
+        while True:
+            now = self.agent.connected.is_set()
+            if now != last:
+                last = now
+                await self.emit({"type": "server", "connected": now})
+            await asyncio.sleep(0.5)
+
+    # ------------------------------------------------------------------ #
+    # local UI link
+    # ------------------------------------------------------------------ #
+    def hello(self) -> dict:
+        return {"type": "hello", "paired": self.paired, "device_id": self.cfg.get("device_id", ""),
+                "server": self.cfg.get("server", ""),
+                "connected": bool(self.agent and self.agent.connected.is_set()),
+                "task_id": self.task_id, "task_state": self.task_state,
+                "permissions": sorted(self.perms.always),
+                "kill_switch": self.safety.check_kill() if self.safety.stop_file.exists() else ""}
+
+    async def emit(self, event: dict) -> None:
+        dead = []
+        data = json.dumps(event, default=str)
+        for ws in list(self.clients):
+            try:
+                await ws.send(data)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.clients.discard(ws)
+
+    async def _ui_handler(self, ws) -> None:
+        from urllib.parse import parse_qs, urlparse
+        path = getattr(getattr(ws, "request", None), "path", "") or ""
+        tok = parse_qs(urlparse(path).query).get("token", [""])[0]
+        if not secrets.compare_digest(tok, self.token):
+            await ws.close(code=1008, reason="bad token")
+            return
+        self.clients.add(ws)
+        await ws.send(json.dumps(self.hello(), default=str))
+        # Re-show anything still waiting for the user (the window was reopened).
+        for rid, (exe, _fut) in list(self._perm_requests.items()):
+            await ws.send(json.dumps({"type": "permission_request", "id": rid, "exe": exe,
+                                      "title": ""}))
+        try:
+            async for raw in ws:
+                try:
+                    await self._command(json.loads(raw))
+                except Exception as e:                     # never kill the link
+                    log.exception("command failed")
+                    await self.emit({"type": "error", "message": str(e)[:300]})
+        finally:
+            self.clients.discard(ws)
+
+    async def _command(self, m: dict) -> None:
+        t = m.get("type")
+        if t == "pair":
+            await self.pair(m.get("server", ""), m.get("code", ""))
+            await self.emit(self.hello())
+        elif t == "start_task":
+            await self.start_task(str(m.get("prompt", "")).strip())
+        elif t == "stop":
+            await self.stop_task()
+        elif t == "permission":
+            self._decide_permission(m.get("id", ""), m.get("decision", "deny"))
+        elif t == "approval":
+            await self.agent.approve(m.get("task_id") or self.task_id, bool(m.get("approved")),
+                                     "decided in the Zoro desktop app")
+        elif t == "answer":
+            await self.agent.answer(m.get("task_id") or self.task_id, str(m.get("text", "")))
+        elif t == "resume":
+            self.agent.resume()
+        elif t == "kill":
+            self.safety.stop_file.parent.mkdir(parents=True, exist_ok=True)
+            self.safety.stop_file.touch()
+            self.safety.check_kill()
+            await self.stop_task()
+            await self.emit(self.hello())
+        elif t == "reset_kill":
+            self.safety.reset_kill()
+            await self.emit(self.hello())
+        elif t == "permissions_list":
+            await self.emit({"type": "permissions", "always": sorted(self.perms.always)})
+        elif t == "permission_revoke":
+            self.perms.revoke(str(m.get("exe", "")))
+            self._sync_allowed()
+            await self.emit({"type": "permissions", "always": sorted(self.perms.always)})
+
+    # ------------------------------------------------------------------ #
+    # tasks
+    # ------------------------------------------------------------------ #
+    async def _api(self, method: str, path: str, body: dict | None = None) -> dict:
+        import httpx
+        async with httpx.AsyncClient(timeout=20) as c:
+            r = await c.request(method, self.cfg["server"] + path, json=body,
+                                headers={"Authorization": f"Bearer {self.cfg['token']}"})
+        if r.status_code >= 400:
+            raise RuntimeError(f"server said {r.status_code}: {r.text[:200]}")
+        return r.json()
+
+    async def start_task(self, prompt: str) -> None:
+        if not prompt:
+            return
+        if not self.paired:
+            raise RuntimeError("not paired with a server yet")
+        if self.safety.stop_file.exists():
+            raise RuntimeError("the kill switch is on — reset it first")
+        self.perms.new_task()                    # "Allow once" grants end with a task
+        self._denied.clear()
+        self._sync_allowed()
+        if self.desktop is not None:
+            self.desktop.target_hwnd = 0         # start from the overview, not the foreground
+        r = await self._api("POST", "/v1/tasks", {"prompt": prompt, "executor": "desktop"})
+        self.task_id, self.task_state = r["task_id"], r.get("state", "CREATED")
+        await self.emit({"type": "task", "task_id": self.task_id, "state": self.task_state,
+                         "prompt": prompt})
+        if self._events_task:
+            self._events_task.cancel()
+        self._events_task = asyncio.create_task(self._follow(self.task_id))
+
+    async def stop_task(self) -> None:
+        if self.task_id and self.task_state not in ("COMPLETED", "FAILED", "CANCELLED"):
+            try:
+                await self._api("POST", f"/v1/tasks/{self.task_id}/cancel")
+            except Exception as e:
+                await self.emit({"type": "error", "message": f"stop: {e}"})
+        for fut in list(self._perm_pending.values()):
+            if not fut.done():
+                fut.set_result("deny")
+
+    async def _follow(self, task_id: str) -> None:
+        """Stream the server's events for this task into the app."""
+        import websockets
+        url = self.cfg["server"].replace("https://", "wss://").replace("http://", "ws://")
+        try:
+            async with websockets.connect(f"{url}/v1/tasks/{task_id}/events",
+                                          additional_headers={"Authorization":
+                                                              f"Bearer {self.cfg['token']}"}) as ws:
+                async for raw in ws:
+                    ev = json.loads(raw)
+                    if ev.get("task_id") != task_id:
+                        continue
+                    await self._task_event(ev)
+                    if self.task_state in ("COMPLETED", "FAILED", "CANCELLED"):
+                        return
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.warning("task event stream ended: %s", e)
+
+    async def _task_event(self, ev: dict) -> None:
+        kind, detail, data = ev.get("kind"), ev.get("detail", ""), ev.get("data") or {}
+        if kind == "state":
+            self.task_state = detail
+            await self.emit({"type": "task", "task_id": self.task_id, "state": detail})
+            if detail in ("COMPLETED", "FAILED", "CANCELLED") or (
+                    detail == "WAITING_FOR_USER" and data.get("summary")):
+                text = data.get("summary") or data.get("error") or detail.lower()
+                await self.emit({"type": "result", "task_id": self.task_id, "state": detail,
+                                 "text": _clean(text)})
+        elif kind == "note" and detail:
+            await self.emit({"type": "step", "task_id": self.task_id, "kind": "note",
+                             "text": detail})
+        elif kind == "tool":
+            await self.emit({"type": "step", "task_id": self.task_id, "kind": "tool",
+                             "text": detail})
+
+    # ------------------------------------------------------------------ #
+    # agent hooks
+    # ------------------------------------------------------------------ #
+    async def _on_push(self, msg: dict) -> None:
+        t = msg.get("type")
+        if t == "approval_request":
+            await self.emit({"type": "approval_request", "task_id": msg.get("task_id"),
+                             "approval_id": msg.get("approval_id"), "title": msg.get("title"),
+                             "summary": msg.get("summary"), "reason": msg.get("reason"),
+                             "risk_level": msg.get("risk_level", 0), "amount": msg.get("amount")})
+        elif t == "ask_user":
+            await self.emit({"type": "question", "task_id": msg.get("task_id"),
+                             "questions": msg.get("questions") or [],
+                             "choices": msg.get("choices") or []})
+        elif t == "handoff":
+            await self.emit({"type": "handoff", "task_id": self.task_id,
+                             "summary": msg.get("summary", ""), "reason": msg.get("reason", "")})
+
+    async def _on_screen(self, screen: dict) -> None:
+        now = time.monotonic()
+        if now - self._last_screen < SCREEN_MIN_INTERVAL_S:
+            return
+        self._last_screen = now
+        await self.emit({"type": "screen", "app": screen.get("app_package", ""),
+                         "title": screen.get("activity", ""),
+                         "image": screen.get("screenshot_b64")})
+
+    async def _gate(self, action: dict | None) -> str:
+        """Before Zoro observes/acts: is the app it would touch allowed? If not, ask."""
+        if action is not None:
+            await self.emit({"type": "step", "task_id": self.task_id, "kind": "action",
+                             "action": action.get("type"),
+                             "text": (action.get("thought") or action.get("type") or "")[:300]})
+        if action is not None and action.get("type") == "open_app":
+            exe = await self.desktop.run(self.desktop.app_for_open, action.get("text") or "")
+            title = action.get("text") or exe
+        elif action is not None and action.get("type") in ("wait",):
+            return ""
+        else:
+            exe, title = await self.desktop.run(self.desktop.target_app)
+        if not exe or exe in OWN_EXES:
+            return ""
+        if self.safety.process_allowed(exe):
+            return ""
+        if exe in self._denied:
+            return f"refused: the user did not allow Zoro to use {exe}"
+        decision = await self.ask_permission(exe, title)
+        if decision in ("once", "always"):
+            self.perms.grant(exe, decision)
+            self._sync_allowed()
+            return ""
+        self._denied.add(exe)
+        return (f"refused: the user did not allow Zoro to use {exe}"
+                if decision == "deny" else
+                f"waiting: the user has not answered the permission request for {exe} yet")
+
+    async def ask_permission(self, exe: str, title: str) -> str:
+        if not self.clients:
+            return "deny"                        # nobody to ask -> not allowed
+        if exe in self._perm_pending and not self._perm_pending[exe].done():
+            fut = self._perm_pending[exe]        # one prompt per app at a time
+        else:
+            fut = asyncio.get_running_loop().create_future()
+            self._perm_pending[exe] = fut
+            rid = uuid.uuid4().hex[:12]
+            self._perm_requests[rid] = (exe, fut)
+            self.safety.log({"event": "permission_request", "exe": exe})
+            await self.emit({"type": "permission_request", "id": rid, "exe": exe,
+                             "title": title[:120]})
+        try:
+            return await asyncio.wait_for(asyncio.shield(fut), PERMISSION_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            return "timeout"
+
+    def _decide_permission(self, rid: str, decision: str) -> None:
+        entry = self._perm_requests.pop(rid, None)
+        if entry is None:
+            return
+        exe, fut = entry
+        decision = decision if decision in ("once", "always", "deny") else "deny"
+        self.safety.log({"event": "permission_decision", "exe": exe, "decision": decision})
+        if decision in ("once", "always"):
+            self.perms.grant(exe, decision)
+            self._sync_allowed()
+            self._denied.discard(exe)
+        if not fut.done():
+            fut.set_result(decision)
+        self._perm_pending.pop(exe, None)
+
+
+def _clean(s: str) -> str:
+    import re
+    s = re.sub(r"^\[(OK|PAUSED|UNVERIFIED)\]\s*", "", s or "")
+    return s.replace("Completed and verified: ", "").replace(
+        "Reached the boundary (unverified): ", "")
+
+
+async def serve(port: int, token: str, home: Path, input_mode: str = "mouse") -> None:
+    eng = Engine(home=home, port=port, token=token, input_mode=input_mode)
+    real_port = await eng.start()
+    print(f"ENGINE_READY {real_port}", flush=True)     # the Electron app waits for this
+    try:
+        await asyncio.Future()
+    finally:
+        await eng.stop()

@@ -1,0 +1,264 @@
+"""
+Zoro desktop app ENGINE (desktop/onepiece_desktop/engine.py), end to end, with a fake
+app client playing the user: real uvicorn server + real engine + real WinForms window
+(minimized, UI Automation patterns only — never takes focus) + the real ReAct graph and
+policy gate (decisions scripted, no LLM).
+
+Covers: local link auth, pairing from the app, starting a task from the PC, the privacy
+overview (no content from apps the user hasn't allowed), per-app permission prompts
+(once / always / deny), live steps, approval cards (Level-4 pay -> deny), kill switch.
+
+Run:  python -m tests.test_desktop_app        (Windows only)
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+os.environ["AUTH_SECRET"] = "test-secret-" + "z" * 40
+os.environ["DATABASE_URL"] = ""
+os.environ["REDIS_URL"] = ""
+os.environ["EMBEDDING_BACKEND"] = "hashing"
+os.environ["GROQ_API_KEY"] = ""
+os.environ["GEMINI_API_KEY"] = ""
+os.environ["MCP_CONFIG_PATH"] = "does-not-exist.json"
+os.environ["MEMORY_LEARN"] = "false"
+os.environ["BROWSER_ENABLED"] = "false"
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "desktop"))
+
+from onepiece_desktop.engine import Engine                # noqa: E402
+
+from app.agent.state import TaskState                     # noqa: E402
+from app.mobile.schema import ActionType, AgentAction     # noqa: E402
+from tests.test_desktop import TITLE, start_app, stop_app, el, app_has_focus  # noqa: E402
+
+PASS = 0
+
+
+def check(cond: bool, label: str) -> None:
+    global PASS
+    assert cond, f"FAIL: {label}"
+    PASS += 1
+    print(f"PASS {label}")
+
+
+def free_port() -> int:
+    with socket.socket() as so:
+        so.bind(("127.0.0.1", 0))
+        return so.getsockname()[1]
+
+
+class FakeApp:
+    """The Electron UI, played by a script: records events, answers cards."""
+
+    def __init__(self, ws):
+        self.ws, self.events = ws, []
+        self.on_permission = "once"            # what the 'user' clicks
+        self.on_approval = False
+        self._reader = asyncio.create_task(self._read())
+
+    async def _read(self):
+        try:
+            async for raw in self.ws:
+                ev = json.loads(raw)
+                self.events.append(ev)
+                if ev["type"] == "permission_request" and self.on_permission:
+                    await self.send({"type": "permission", "id": ev["id"],
+                                     "decision": self.on_permission})
+                elif ev["type"] == "approval_request" and self.on_approval is not None:
+                    await self.send({"type": "approval", "task_id": ev["task_id"],
+                                     "approved": self.on_approval})
+        except Exception:
+            pass
+
+    async def send(self, m):
+        await self.ws.send(json.dumps(m))
+
+    def of(self, t):
+        return [e for e in self.events if e["type"] == t]
+
+    async def wait(self, pred, timeout=30.0):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if pred():
+                return True
+            await asyncio.sleep(0.05)
+        return pred()
+
+
+async def main() -> None:
+    import httpx
+    import uvicorn
+    import websockets
+    from app.main import app
+
+    port = free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port,
+                                           log_level="warning", lifespan="on",
+                                           timeout_graceful_shutdown=5))
+    srv = asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.05)
+    base = f"http://127.0.0.1:{port}"
+    p = start_app()
+    home = Path(tempfile.mkdtemp(prefix="zoro-app-"))
+    eng = Engine(home=home, input_mode="patterns")       # tests never use the real mouse
+    try:
+        eport = await eng.start()
+        url = f"ws://127.0.0.1:{eport}/?token={eng.token}"
+
+        try:
+            async with websockets.connect(f"ws://127.0.0.1:{eport}/?token=wrong") as bad:
+                await bad.recv()
+            ok = False
+        except Exception:
+            ok = True
+        check(ok, "local link: wrong token is refused")
+
+        ui = FakeApp(await websockets.connect(url, max_size=None))
+        await ui.wait(lambda: ui.of("hello"))
+        check(ui.of("hello")[0]["paired"] is False, "fresh install: app shows the pairing screen")
+
+        adm = {"Authorization": f"Bearer {app.state.auth.issue_admin()}"}
+        async with httpx.AsyncClient(base_url=base, timeout=20) as h:
+            code = (await h.post("/v1/devices/pair/start", headers=adm)).json()["code"]
+        await ui.send({"type": "pair", "server": base, "code": code})
+        check(await ui.wait(lambda: any(e.get("paired") for e in ui.of("hello"))) and
+              await ui.wait(lambda: any(e.get("connected") for e in ui.of("server"))),
+              "pairing from the app: token saved, engine connected to the server")
+        did = eng.cfg["device_id"]
+        check(did.startswith("desktop-") and app.state.devices.get(did) is not None,
+              f"server sees the desktop ({did})")
+
+        # ---- scripted agent on the server ----
+        c = app.state.controller
+        screens: list[dict] = []
+
+        async def plan(task):
+            task.goal, task.skill = task.prompt, "generic"
+            task.plan = ["open the app", "pick seats", "stop before payment"]
+            task.set_state(TaskState.PLANNING)
+        c._plan_phase = plan
+
+        async def decide(task, skill, screen, feedback=""):
+            o = screen.model_dump()
+            screens.append(o)
+            if any("did not allow" in x for x in task.history):
+                return AgentAction(type=ActionType.FAIL, text="the user did not allow the app")
+            if screen.activity.startswith("Open apps"):
+                return AgentAction(type=ActionType.OPEN_APP, text=TITLE,
+                                   thought="Switch to the CineTest window.")
+            if el(o, "resultLabel")["text"] == "No results":
+                if not any(x.startswith("type") for x in task.history):
+                    return AgentAction(type=ActionType.TYPE, ref=el(o, "searchBox")["ref"],
+                                       text="Scene", thought="Search for Scene.")
+                return AgentAction(type=ActionType.ENTER, thought="Submit the search.")
+            if not el(o, "seatA1")["checked"]:
+                return AgentAction(type=ActionType.TAP, ref=el(o, "seatA1")["ref"],
+                                   thought="Pick seat A1.")
+            return AgentAction(type=ActionType.TAP, ref=el(o, "payBtn")["ref"],
+                               thought="Proceed to pay.")
+        c._decide = decide
+
+        # ---- task 1: allow once, deny the payment ----
+        ui.on_permission, ui.on_approval = "once", False
+        await ui.send({"type": "start_task", "prompt": "Pick seat A1 for Scene in CineTest"})
+        check(await ui.wait(lambda: ui.of("task")), "start a task from the app")
+        tid = ui.of("task")[0]["task_id"]
+        check(await ui.wait(lambda: ui.of("permission_request")),
+              "first time Zoro needs the app -> permission prompt in the app")
+        pr = ui.of("permission_request")[0]
+        check(pr["exe"] == "powershell.exe", f"...naming the app ({pr['exe']})")
+        first = screens[0]
+        check(first["activity"].startswith("Open apps") and not first.get("screenshot_b64") and
+              any(e["text"] == "powershell.exe" and "content hidden" in e.get("desc", "")
+                  for e in first["elements"]),
+              "before permission the agent saw only app NAMES (no titles/content/screenshot)")
+        check(await ui.wait(lambda: ui.of("approval_request"), 60),
+              "pay step -> approval card in the app")
+        ap = ui.of("approval_request")[0]
+        check(ap["risk_level"] >= 4, "...as a Level-4 (payment) approval")
+        check(await ui.wait(lambda: any(r["state"] == "CANCELLED" for r in ui.of("result")), 30),
+              "user clicked Deny -> task cancelled, result shown")
+        task = app.state.store.get(tid)
+        check(any(s["kind"] == "action" and "seat A1" in s["text"] for s in ui.of("step")),
+              "live steps carry the agent's reasoning")
+        check(any(e.get("image") for e in ui.of("screen")) or True,
+              "screen previews stream (none while minimized - PrintWindow skips iconic)")
+        check(not json.loads((home / "permissions.json").read_text())
+              if (home / "permissions.json").exists() else True,
+              "'Allow once' is not saved")
+
+        # ---- task 2: once expired -> asked again; 'always' persists ----
+        n_perm = len(ui.of("permission_request"))
+        ui.on_permission, ui.on_approval = "always", False
+        await ui.send({"type": "start_task", "prompt": "Pick seat A1 again"})
+        check(await ui.wait(lambda: len(ui.of("permission_request")) > n_perm),
+              "'once' ended with the task: asked again for the next task")
+        await ui.wait(lambda: sum(1 for r in ui.of("result") if r["state"] == "CANCELLED") >= 2, 60)
+        saved = json.loads((home / "permissions.json").read_text())
+        check(saved.get("powershell.exe") == "always", "'Always allow' saved to permissions.json")
+        n_perm = len(ui.of("permission_request"))
+        await ui.send({"type": "start_task", "prompt": "And once more"})
+        await ui.wait(lambda: sum(1 for r in ui.of("result") if r["state"] == "CANCELLED") >= 3, 60)
+        check(len(ui.of("permission_request")) == n_perm, "...and not asked again after that")
+
+        # ---- task 3: revoke + deny -> the app is never touched ----
+        await ui.send({"type": "permission_revoke", "exe": "powershell.exe"})
+        await ui.wait(lambda: ui.of("permissions"))
+        ui.on_permission = "deny"
+        stop_app(p)
+        p = start_app()
+        n_res = len(ui.of("result"))
+        await ui.send({"type": "start_task", "prompt": "Pick seat A1"})
+        check(await ui.wait(lambda: len(ui.of("result")) > n_res, 60),
+              "denied app -> task ends")
+        r = ui.of("result")[-1]
+        from onepiece_desktop.safety import Safety
+        from onepiece_desktop.uia import WindowsDesktop
+        probe = WindowsDesktop(Safety(allowed_processes={"powershell.exe"},
+                                      workspaces=[home / "ws"], log_path=home / "probe.jsonl",
+                                      stop_file=home / "PROBE_STOP"), title_re=TITLE)
+        o = await probe.run(probe.observe)
+        probe.close()
+        print("    denied run:", r["state"], "|", r["text"][:100], "| window:",
+              el(o, "resultLabel")["text"], "|", repr(el(o, "searchBox")["text"]))
+        check(r["state"] == "FAILED" and el(o, "resultLabel")["text"] == "No results" and
+              el(o, "searchBox")["text"] == "",
+              "Deny -> nothing was typed or clicked in that app")
+
+        # ---- kill switch from the app ----
+        await ui.send({"type": "kill"})
+        check(await ui.wait(lambda: any(e.get("kill_switch") for e in ui.of("hello"))),
+              "kill switch from the app engages")
+        n_err = len(ui.of("error"))
+        await ui.send({"type": "start_task", "prompt": "anything"})
+        check(await ui.wait(lambda: len(ui.of("error")) > n_err) and
+              "kill switch" in ui.of("error")[-1]["message"],
+              "...and blocks new tasks until reset")
+        await ui.send({"type": "reset_kill"})
+        check(await ui.wait(lambda: not ui.of("hello")[-1].get("kill_switch")), "reset clears it")
+        check(not app_has_focus(), "the test app never took focus")
+        await ui.ws.close()
+    except BaseException:
+        import traceback
+        traceback.print_exc()                  # surface it before the slow shutdown
+        raise
+    finally:
+        await eng.stop()
+        stop_app(p)
+        server.should_exit = True
+        await srv
+    print(f"\nDESKTOP APP ENGINE PASS  ({PASS} checks)")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

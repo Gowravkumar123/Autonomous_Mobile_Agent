@@ -121,8 +121,15 @@ class WindowsDesktop:
 
     def __init__(self, safety: Safety, *, title_re: str = "", input_mode: str = "patterns",
                  apps: dict[str, str] | None = None, max_elements: int = 150,
-                 max_depth: int = 14, screenshots: bool = True):
+                 max_depth: int = 14, screenshots: bool = True, overview: bool = False,
+                 own_exes: tuple[str, ...] = ()):
         self.safety = safety
+        # overview=True (desktop app mode): with no target chosen, observe lists the open
+        # APPS instead of reading whatever is in the foreground, so nothing is read before
+        # the user has allowed that app.
+        self.overview = overview
+        # The Zoro app's own processes: never observed or driven.
+        self.own_exes = {e.lower() for e in own_exes}
         self.title_re = re.compile(title_re, re.I) if title_re else None
         self.input_mode = input_mode
         self.apps = {k.lower(): v for k, v in (apps or {}).items()}
@@ -164,17 +171,78 @@ class WindowsDesktop:
                     self.target_hwnd = w.NativeWindowHandle
                     return w
             return None
+        if self.overview:
+            return None
         fg = auto.GetForegroundControl()
-        return fg.GetTopLevelControl() if fg else None
+        top = fg.GetTopLevelControl() if fg else None
+        if top is not None and exe_of_pid(top.ProcessId) in self.own_exes:
+            return None
+        return top
+
+    # ---- what would an action touch? (for per-app permission prompts) ---------
+    def target_app(self) -> tuple[str, str]:
+        """(exe, window title) of the window the next observe/act would use."""
+        win = self._target()
+        if win is None:
+            return "", ""
+        return exe_of_pid(win.ProcessId), (win.Name or "")[:120]
+
+    def app_for_open(self, name: str) -> str:
+        """The exe an open_app(name) would end up in ("" if unknown)."""
+        q = name.strip().lower()
+        key = self._app_key(q)
+        if key is not None:
+            hw = self._launched.get(key)
+            if hw and user32.IsWindow(hw):
+                return exe_of_pid(_pid_of(hw))
+            cmd = self.apps[key]
+            first = cmd.strip()
+            exe = first[1:first.index('"', 1)] if first.startswith('"') else first.split()[0]
+            exe = exe.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+            return exe if exe.endswith(".exe") else exe + ".exe"
+        for w in self._windows():
+            if len(q) >= 4 and q in (w.Name or "").lower():
+                exe = exe_of_pid(w.ProcessId)
+                if exe not in self.own_exes:
+                    return exe
+        return ""
+
+    def _overview(self) -> dict:
+        """Which apps are open — titles only for apps the user already allowed."""
+        seen: dict[str, list[str]] = {}
+        for w in self._windows():
+            exe = exe_of_pid(w.ProcessId)
+            if not exe or exe in self.own_exes:
+                continue
+            titles = seen.setdefault(exe, [])
+            if self.safety.process_allowed(exe) and w.Name:
+                titles.append(w.Name[:80])
+        els = [{"ref": 0, "role": "Text",
+                "text": "No app is selected. Use open_app with an app name (e.g. 'chrome', "
+                        "'notepad') or the exact title of a window listed below. The user is "
+                        "asked to allow each app the first time."}]
+        for i, (exe, titles) in enumerate(sorted(seen.items()), start=1):
+            els.append({"ref": i, "role": "App", "text": exe,
+                        "desc": ("windows: " + " | ".join(titles[:4])) if titles
+                        else "(not allowed yet: content hidden)"})
+        return {"app_package": "desktop", "activity": "Open apps (overview)",
+                "elements": els[:60], "screenshot_b64": None}
 
     # ---- observe -----------------------------------------------------------
     def observe(self) -> dict:
         win = self._target()
         self._refs, self._meta = {}, {}
         if win is None:
+            if self.overview:
+                return self._overview()
             return {"app_package": "desktop", "activity": "no target window",
                     "elements": [], "screenshot_b64": None}
         exe = exe_of_pid(win.ProcessId)
+        if exe in self.own_exes:
+            self.target_hwnd = 0
+            return self._overview() if self.overview else {
+                "app_package": "desktop", "activity": "no target window",
+                "elements": [], "screenshot_b64": None}
         title = win.Name or ""
         if not self.safety.process_allowed(exe):
             # Privacy: report only THAT it's blocked — no tree, no screenshot.
@@ -273,8 +341,8 @@ class WindowsDesktop:
         if win is None:
             return {"ok": False, "error": "no target window"}
         exe = exe_of_pid(win.ProcessId)
-        if not self.safety.process_allowed(exe):
-            return {"ok": False, "error": f"refused: {exe} is not on the allowlist"}
+        if exe in self.own_exes or not self.safety.process_allowed(exe):
+            return {"ok": False, "error": f"refused: {exe} is not allowed (ask the user)"}
         c = self._refs.get(ref) if ref is not None else None
         meta = self._meta.get(ref, {}) if ref is not None else {}
         if ref is not None and c is None:
@@ -417,6 +485,7 @@ class WindowsDesktop:
             return {"ok": False, "error": f"'{name}' is too vague to pick a window"}
         matches = [w for w in self._windows()
                    if q in (w.Name or "").lower()
+                   and exe_of_pid(w.ProcessId) not in self.own_exes
                    and self.safety.process_allowed(exe_of_pid(w.ProcessId))]
         # Prefer windows this companion opened over the user's own.
         mine = set(self._launched.values())
@@ -440,6 +509,12 @@ class WindowsDesktop:
                     self._launched[key] = w.NativeWindowHandle
                     return {"ok": True}
         return {"ok": False, "error": f"launched {name} but no allowlisted window appeared"}
+
+
+def _pid_of(hwnd: int) -> int:
+    pid = wt.DWORD()
+    user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+    return pid.value
 
 
 def _escape_sendkeys(text: str) -> str:
