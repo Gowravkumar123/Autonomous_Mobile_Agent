@@ -82,7 +82,7 @@ def _is_go_no_go(action: AgentAction) -> bool:
 # screen does not change at all, it did not work -> the validator reflects. (TYPE and
 # SCROLL are excluded on purpose: typed text may not surface in the tree, and a scroll
 # at a list's end legitimately changes nothing.)
-VALIDATE_TYPES = {ActionType.TAP, ActionType.TAP_XY, ActionType.ENTER,
+VALIDATE_TYPES = {ActionType.TAP, ActionType.DOUBLE_TAP, ActionType.TAP_XY, ActionType.ENTER,
                   ActionType.OPEN_APP, ActionType.BACK}
 
 
@@ -154,8 +154,9 @@ def _screen_sig(screen: ScreenObservation) -> str:
     if not screen.elements:
         return f"empty|{screen.app_package}|{screen.activity}|shot={bool(screen.screenshot_b64)}"
     # `checked` is included so toggling a checkbox/seat counts as a visible change.
-    items = sorted((e.role, e.text, e.resource_id, e.editable, str(e.checked))
-                   for e in screen.elements)
+    # "focused" too: clicking into a text box on a web canvas (Canva) changes only focus.
+    items = sorted((e.role, e.text, e.resource_id, e.editable, str(e.checked),
+                    "focused" in e.desc) for e in screen.elements)
     blob = repr((screen.app_package, screen.activity, items)).encode()
     return hashlib.blake2b(blob, digest_size=12).hexdigest()
 
@@ -356,7 +357,9 @@ def build_react_graph(controller):
 
         # --- loop guard: same action repeated with no progress ---
         if len(task.history) >= 4 and len(set(task.history[-4:])) == 1:
-            task.summary = c._summarize(task, success=False)
+            task.summary = ("[UNVERIFIED] I stopped: I repeated the same step "
+                            f"({task.history[-1][:80]}) without visible progress. Please "
+                            "check the screen.")
             task.log("note", f"loop detected on '{task.history[-1]}' — stopping")
             device = await c._await_device(task)
             if device:

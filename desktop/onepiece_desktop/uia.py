@@ -39,6 +39,13 @@ WM_KEYDOWN, WM_KEYUP, WM_CHAR, VK_RETURN = 0x0100, 0x0101, 0x0102, 0x0D
 VK_DELETE = 0x2E
 
 
+def _is_password(c) -> bool:
+    try:
+        return bool(c.IsPassword)
+    except Exception:
+        return False
+
+
 def _is_address_bar(meta: dict) -> bool:
     """The browser's own URL box (Chrome 'Address and search bar', Edge 'Search or enter...')."""
     label = (meta.get("label") or "").lower()
@@ -275,6 +282,7 @@ class WindowsDesktop:
                 activity = f"{title[:160]} | {url[:200]}"
         else:
             self._walk(win, 0, -1, elements)
+        self._mark_focus(win, elements, exe in BROWSERS)
         shot = capture_window(win.NativeWindowHandle) if self.screenshots else None
         return {"app_package": exe, "activity": activity, "elements": elements,
                 "screenshot_b64": shot, "is_keyboard_open": False}
@@ -342,6 +350,39 @@ class WindowsDesktop:
                 if r in self._meta:
                     self._meta[r]["web"] = True
         return url
+
+    def _mark_focus(self, win, out: list[dict], web: bool) -> None:
+        """Mark the element with keyboard focus (desc 'focused'). Live (Canva): after 'Add a
+        text box' the new box has focus but isn't otherwise visible to the agent, which
+        then clicked the button 6 times. One UIA call, matched by bounds + role."""
+        import uiautomation as auto
+        try:
+            f = auto.GetFocusedControl()
+            if f is None or f.GetTopLevelControl().NativeWindowHandle != win.NativeWindowHandle:
+                return
+            r = f.BoundingRectangle
+            box = [r.left, r.top, r.right, r.bottom]
+            role = f.ControlTypeName.removesuffix("Control")
+        except Exception:
+            return
+        for e in out:
+            if e.get("bounds") == box and e.get("role") == role:
+                e["desc"] = ("focused " + e.get("desc", "")).strip()[:120]
+                if e["ref"] in self._meta:
+                    self._meta[e["ref"]]["focused"] = True
+                return
+        if role in ("Pane", "Window", "Document") or r.width() <= 0:
+            return                            # the window/page itself: nothing useful
+        ref = len(self._refs) and max(self._refs) + 1
+        self._refs[ref] = f
+        self._meta[ref] = {"role": role, "password": _is_password(f),
+                           "hwnd": f.NativeWindowHandle or 0,
+                           "label": (f.Name or "").strip(), "web": web, "focused": True}
+        out.append({"ref": ref, "depth": 0, "parent": -1, "role": role,
+                    "text": (f.Name or "").strip()[:120], "desc": "focused",
+                    "resource_id": f.AutomationId or "", "clickable": False,
+                    "editable": True, "scrollable": False, "checked": None, "enabled": True,
+                    "bounds": box})
 
     def _walk(self, ctl, depth: int, parent: int, out: list[dict]) -> None:
         if depth > self.max_depth:
@@ -441,6 +482,14 @@ class WindowsDesktop:
         try:
             if t == "tap" and c is not None:
                 return self._tap(c, meta)
+            if t == "double_tap" and c is not None:
+                # Web canvases (Canva) edit existing text only on a double-click.
+                if self.input_mode != "mouse":
+                    return {"ok": False, "error": "double_tap needs input_mode=mouse"}
+                r = self._web_click(c, double=True)
+                return r if r is not None else {
+                    "ok": False, "error": "couldn't double-click it safely (not visible, or "
+                                          "the window isn't in front)"}
             if t == "type":
                 text = a.get("text") or ""
                 if meta.get("password"):
@@ -448,16 +497,21 @@ class WindowsDesktop:
                 if not self.safety.path_allowed(text):
                     return {"ok": False, "error": "refused: path is outside the workspace "
                                                   f"({', '.join(map(str, self.safety.workspaces))})"}
-                if c is not None and meta.get("role") not in EDITABLE | {"ComboBox"}:
+                if (c is not None and meta.get("role") not in EDITABLE | {"ComboBox"}
+                        and not meta.get("focused")):
                     # Live (ChatGPT): 'type' aimed at a 'Pin chat' BUTTON fell through to
                     # real keystrokes into whatever had focus. Only text fields take text.
                     fields = [f"#{r} {m.get('label', '')[:30]!r}" for r, m in self._meta.items()
                               if m["role"] in EDITABLE and not m.get("password")][:5]
                     return {"ok": False, "error": f"#{a.get('ref')} is a {meta.get('role')}, "
                             "not a text field. Text fields here: " + (", ".join(fields) or "none")}
-                target = c if c is not None else self._first_editable()
+                # No ref: type where the keyboard focus is (a text box just added on a web
+                # canvas) — only if that is inside the target window; else the first field.
+                target = c if c is not None else (self._focused_in(win) or self._first_editable())
                 if target is None:
                     return {"ok": False, "error": "no editable field to type into"}
+                if _is_password(target):
+                    return {"ok": False, "error": "refused: the user must type secrets themselves"}
                 vp = _pattern(target, "ValuePattern")
                 if vp is not None and not vp.IsReadOnly:
                     vp.SetValue(text)
@@ -539,7 +593,7 @@ class WindowsDesktop:
         return {"ok": False, "error": f"'{meta.get('label', '?')}' has no automation pattern "
                                       "(set input_mode=mouse to allow real clicks)"}
 
-    def _web_click(self, c) -> dict | None:
+    def _web_click(self, c, double: bool = False) -> dict | None:
         """Real click at the centre of a web element (None = couldn't, use patterns)."""
         sip = _pattern(c, "ScrollItemPattern")
         if sip is not None:
@@ -581,7 +635,11 @@ class WindowsDesktop:
         # pointer move was intermittently ignored by Chrome (no hover/pointer target yet).
         auto.SetCursorPos(cx, cy)
         time.sleep(0.15)
-        auto.Click(cx, cy, waitTime=0.25)
+        if double:                              # two clicks inside the double-click time
+            auto.Click(cx, cy, waitTime=0.05)
+            auto.Click(cx, cy, waitTime=0.3)
+        else:
+            auto.Click(cx, cy, waitTime=0.25)
         return self._settled()
 
     def _scroll(self, c, direction: str) -> dict:
@@ -611,6 +669,18 @@ class WindowsDesktop:
                 (auto.WheelDown if direction == "down" else auto.WheelUp)(wheelTimes=5)
                 return self._settled()
         return {"ok": False, "error": "nothing scrollable here"}
+
+    def _focused_in(self, win):
+        if self.input_mode != "mouse":
+            return None
+        import uiautomation as auto
+        try:
+            f = auto.GetFocusedControl()
+            if f is not None and f.GetTopLevelControl().NativeWindowHandle == win.NativeWindowHandle                     and f.ControlTypeName not in ("PaneControl", "WindowControl"):
+                return f
+        except Exception:
+            pass
+        return None
 
     def _first_editable(self):
         for ref, m in self._meta.items():

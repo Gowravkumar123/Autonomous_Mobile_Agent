@@ -82,6 +82,7 @@ class ScreenObservation(BaseModel):
 # --------------------------------------------------------------------------- #
 class ActionType(str, Enum):
     TAP = "tap"
+    DOUBLE_TAP = "double_tap"  # double-click an element (desktop: edit text on a web canvas)
     TAP_XY = "tap_xy"      # tap a point (normalized x/y) when no element ref is available
     TYPE = "type"
     ENTER = "enter"        # press the keyboard Go/Search/Enter to submit the current field

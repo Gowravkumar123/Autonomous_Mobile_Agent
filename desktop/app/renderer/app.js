@@ -117,7 +117,7 @@
     scrollDown();
   }
 
-  const VERBS = { tap: 'Click', tap_xy: 'Click', type: 'Type', enter: 'Enter', scroll: 'Scroll',
+  const VERBS = { tap: 'Click', tap_xy: 'Click', double_tap: 'Double-click', type: 'Type', enter: 'Enter', scroll: 'Scroll',
                   swipe: 'Scroll', open_app: 'Open', wait: 'Wait', back: 'Back' };
   function onStep(ev) {
     if (ev.kind === 'action') addStep(VERBS[ev.action] || ev.action || 'Step', ev.text);

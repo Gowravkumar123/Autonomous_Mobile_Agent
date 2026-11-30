@@ -884,6 +884,8 @@ class AgentController:
             return f"type '{action.text}' into #{action.ref}"
         if action.type == ActionType.TAP:
             return f"tap #{action.ref}"
+        if action.type == ActionType.DOUBLE_TAP:
+            return f"double-tap #{action.ref}"
         if action.type == ActionType.TAP_XY:
             return f"tap ({action.x:.2f},{action.y:.2f})" if action.x is not None else "tap_xy"
         if action.type == ActionType.SCROLL:
@@ -893,9 +895,12 @@ class AgentController:
         return action.type.value
 
     def _summarize(self, task: Task, success: bool) -> str:
-        head = "[OK] Completed and verified: " if success else "[PAUSED] Reached the boundary (unverified): "
-        facts = ", ".join(f"{k}={v}" for k, v in task.facts.items())
-        return f"{head}{task.goal}" + (f" ({facts})" if facts else "")
+        # Facts are NOT appended: live, "(item=..., user_guidance=...)" after the goal read
+        # like a result in the app although nothing had been done.
+        if success:
+            return f"[OK] Completed and verified: {task.goal}"
+        return (f"[UNVERIFIED] Stopped before confirming it was done: {task.goal}. "
+                f"Last step: {task.history[-1] if task.history else 'none'}. Please check.")
 
     def _emit(self, task: Task) -> None:
         self.store.publish(task.id, "state", task.state.value, summary=task.summary,

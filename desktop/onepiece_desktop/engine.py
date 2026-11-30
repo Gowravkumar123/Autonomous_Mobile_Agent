@@ -385,6 +385,10 @@ class Engine:
             if detail in ("COMPLETED", "FAILED", "CANCELLED") or (
                     detail == "WAITING_FOR_USER" and data.get("summary")):
                 text = data.get("summary") or data.get("error") or detail.lower()
+                key = (self.task_id, detail, text)
+                if key == getattr(self, "_last_result", None):
+                    return          # live: the same result card was shown twice
+                self._last_result = key
                 await self.emit({"type": "result", "task_id": self.task_id, "state": detail,
                                  "text": _clean(text)})
         elif kind == "note" and detail:

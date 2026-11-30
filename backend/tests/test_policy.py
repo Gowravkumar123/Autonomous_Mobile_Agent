@@ -24,6 +24,20 @@ def test_proceed_to_pay_button_blocked():
     assert d.needs_approval and d.risk_level == 4
 
 
+def test_double_tap_is_judged_like_a_tap():
+    """double_tap (desktop, Canva text editing) must never be a way around approvals."""
+    pe = PolicyEngine(spend_threshold=0)
+    screen = _screen(UiElement(ref=0, role="Button", text="Proceed to Pay ₹1,250", clickable=True),
+                     UiElement(ref=1, role="Button", text="Send", clickable=True),
+                     UiElement(ref=2, role="Text", text="Happy Birthday"))
+    d = pe.evaluate(AgentAction(type=ActionType.DOUBLE_TAP, ref=0), screen)
+    assert d.needs_approval and d.risk_level == 4
+    d = pe.evaluate(AgentAction(type=ActionType.DOUBLE_TAP, ref=1), screen)
+    assert d.needs_approval and d.risk_level == 3
+    d = pe.evaluate(AgentAction(type=ActionType.DOUBLE_TAP, ref=2), screen)
+    assert d.allow and not d.needs_approval
+
+
 def test_seat_pick_allowed_while_pay_button_visible():
     """A page that SHOWS 'Proceed to pay' must not escalate picking a seat; tapping the
     pay button itself still must."""

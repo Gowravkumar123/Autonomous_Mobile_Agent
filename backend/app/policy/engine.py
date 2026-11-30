@@ -104,7 +104,7 @@ class PolicyEngine:
                                              screen_text, amount)
             if _contains_word(label, COMMIT_ACTION):
                 return self._as_approval(action, 3, f"external commitment: {label!r}", screen_text)
-        if action.type == ActionType.TAP:
+        if action.type in (ActionType.TAP, ActionType.DOUBLE_TAP):
             label = _element_label(action.ref, screen)
             if _contains(label, FINANCIAL_ACTION):
                 amount = _detect_amount(screen_text)
