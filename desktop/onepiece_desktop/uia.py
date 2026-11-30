@@ -183,10 +183,35 @@ class WindowsDesktop:
         return [w for w in auto.GetRootControl().GetChildren()
                 if w.NativeWindowHandle and user32.IsWindowVisible(w.NativeWindowHandle)]
 
+    def _successor(self):
+        """Our window closed itself. Live (Canva): 'Start designing' opened the editor in a
+        NEW window and closed ours (a one-entry tab may window.close()), so every later
+        action hit 'no target window'. Follow it — but only to a window of the SAME app
+        that appeared since our last look; the user's existing windows never qualify."""
+        lost, exe = self.target_hwnd, self._target_exe
+        seen = getattr(self, "_snapshot", set())
+        fresh = [w for w in self._windows() if w.NativeWindowHandle not in seen
+                 and exe_of_pid(w.ProcessId) == exe]
+        if not fresh:
+            return None
+        fg = user32.GetForegroundWindow()
+        w = next((x for x in fresh if x.NativeWindowHandle == fg), fresh[0])
+        self.target_hwnd = w.NativeWindowHandle
+        for k, h in list(self._launched.items()):
+            if h == lost:
+                self._launched[k] = w.NativeWindowHandle
+        log.info("target window %s closed; following the new %s window %s", lost, exe,
+                 w.NativeWindowHandle)
+        return w
+
     def _target(self):
         import uiautomation as auto
         if self.target_hwnd and user32.IsWindow(self.target_hwnd):
             return auto.ControlFromHandle(self.target_hwnd)
+        if self.target_hwnd and getattr(self, "_target_exe", ""):
+            w = self._successor()
+            if w is not None:
+                return w
         if self.title_re is not None:
             for w in self._windows():
                 if self.title_re.search(w.Name or ""):
@@ -274,6 +299,10 @@ class WindowsDesktop:
                                           f"agent's allowlist. Switch to an allowed app "
                                           f"with open_app, or stop."}],
                     "screenshot_b64": None}
+        # Remember what exists NOW, so if this window closes during the next action, only a
+        # window that appeared during that action can take over (never the user's own).
+        self._target_exe = exe
+        self._snapshot = {w.NativeWindowHandle for w in self._windows()}
         elements: list[dict] = []
         activity = title[:240]
         if exe in BROWSERS:
