@@ -140,9 +140,66 @@ async def answer_in_summary() -> None:
           "answer left in `thought` (text empty) still becomes the result")
 
 
+class FrozenScreen:
+    """Live Canva run: actions 'succeed' but the screen never changes."""
+    kind = "desktop"
+    device_id = "desktop-frozen"
+
+    def __init__(self):
+        self.pushes = []
+
+    async def request(self, type_, timeout=60.0, **data):
+        if type_ == "observe":
+            return {"screen": {"app_package": "chrome.exe", "activity": "Canva editor",
+                               "elements": [{"ref": 0, "role": "Button", "text": "Back",
+                                             "clickable": True}]}}
+        return {"ok": True}
+
+    async def push(self, type_, **data):
+        self.pushes.append((type_, data))
+
+    def on_message(self, m): ...
+    def fail_all(self, e): ...
+
+
+async def no_progress_guard() -> None:
+    from app.agent.state import TaskState
+    devices = DeviceRegistry()
+    c = AgentController(LLMRouter(Settings(groq_api_key="", gemini_api_key="")),
+                        PolicyEngine(0), devices, TaskStore(), MemoryManager())
+    dev = FrozenScreen()
+    devices.add(dev)                                   # type: ignore[arg-type]
+    n = {"i": 0}
+
+    async def decide(task, skill, screen, feedback=""):
+        n["i"] += 1
+        return AgentAction(type=ActionType.SCROLL if n["i"] % 2 else ActionType.TAP_XY,
+                           direction="down", x=0.5, y=0.5, thought="guessing")
+    c._decide = decide
+    task = Task(prompt="make a Canva card", device_id="desktop-frozen", executor="desktop",
+                goal="card", skill="generic", plan=["edit"])
+    c.store.create(task)
+
+    async def user():                                  # answers the stuck question: stop
+        while True:
+            fut = c._answers.get(task.id)
+            if fut is not None and not fut.done():
+                c.resolve_answer(task.id, {"clarification_answer": "stop"})
+                return
+            await asyncio.sleep(0.05)
+    helper = asyncio.create_task(user())
+    await asyncio.wait_for(c._execute_phase(task), 60)
+    helper.cancel()
+    asked = [d for t, d in dev.pushes if t == "ask_user"]
+    check(asked and "stuck" in asked[0]["questions"][0],
+          f"after 6 actions with no visible change Zoro ASKS the user ({n['i']} actions, not ~40)")
+    check(task.state == TaskState.CANCELLED and n["i"] <= 8, "answer 'stop' -> task stops")
+
+
 async def main() -> None:
     await scroll_fallback()
     await answer_in_summary()
+    await no_progress_guard()
     jwt_leeway()
     print(f"\nACT PASS  ({PASS} checks)")
 

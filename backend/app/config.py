@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     vision_sparse_max: int = 8      # use vision when a screen has <= this many elements
     vision_stuck_max: int = 28      # ...or when stuck, but only up to this element count
     max_elements_in_prompt: int = 55
+    desktop_max_elements_in_prompt: int = 140   # desktop/browser pages are read whole
     history_in_prompt: int = 6
     # Groq voice models for the assistant (same GROQ_API_KEY).
     groq_tts_model: str = "canopylabs/orpheus-v1-english"   # playai-tts was decommissioned

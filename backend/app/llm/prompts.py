@@ -186,7 +186,12 @@ ACTION_SYSTEM = (
     "the elements list (the list is empty or does not include it), use `tap_xy` with `x` and `y` "
     "as fractions from 0.0 to 1.0 of the screen (x from the left edge, y from the top), pointing "
     "at the CENTER of that control. Prefer tapping a real element `ref` when one exists; use "
-    "`tap_xy` as the fallback for empty/sparse screens.\n"
+    "`tap_xy` as the fallback for empty/sparse screens. ONLY use `tap_xy` for a control you can "
+    "actually see right now (in the screenshot or the OCR list) — NEVER guess coordinates from "
+    "how an app usually looks. If what you need is not visible anywhere, use `ask_user` and say "
+    "what you can see instead.\n"
+    "- Do ONLY what the user asked. Do not add steps they did not ask for (downloading, sharing, "
+    "publishing, sending, buying, deleting) — finish with `done` when their request is met.\n"
     "- NEVER ask the user to confirm doing something their request already asked for (e.g. "
     "'save the note?', 'send it?'). Just do it: the PLATFORM pauses for the user's approval "
     "on its own wherever approval is required, so asking yourself only adds a duplicate "
@@ -260,7 +265,10 @@ def build_action_user(goal: str, facts: dict, plan_summary: str,
         for e in shown
     ]
     more = "" if len(screen.elements) <= max_elements else \
-        f"\n(+{len(screen.elements) - max_elements} more elements not shown — scroll if needed)"
+        (f"\n(+{len(screen.elements) - max_elements} more elements not shown — scroll if needed)"
+         if executor != "desktop" else
+         f"\n(+{len(screen.elements) - max_elements} more page elements not listed; the page "
+         f"is read without scrolling — scroll only to bring something into view to click it)")
     hist = "\n".join(f"  {h}" for h in history[-6:]) or "  (none yet)"
     reflection = f"{feedback}\n" if feedback else ""
     tools = f"AVAILABLE TOOLS (call with call_tool):\n{tools_catalog}\n" if tools_catalog else ""

@@ -14,6 +14,9 @@ const TOKEN = crypto.randomBytes(24).toString('base64url');   // per launch, nev
 let win = null, tray = null, engine = null, enginePort = 0, quitting = false;
 let engineRestarts = 0;
 
+// Tests run their own instance (separate data dir => separate single-instance lock), so a
+// Zoro the user has open is never touched.
+if (process.env.ZORO_USER_DATA) app.setPath('userData', process.env.ZORO_USER_DATA);
 if (!app.requestSingleInstanceLock()) { app.quit(); }
 app.on('second-instance', () => showWindow());
 app.setAppUserModelId('ai.onepiece.zoro');

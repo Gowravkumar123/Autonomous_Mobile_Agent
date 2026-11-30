@@ -606,7 +606,7 @@ class AgentController:
         initial_state = {
             "task": task, "skill": skill, "screen": None, "action": None,
             "feedback": "", "react_attempts": 0, "blind": 0, "disconnects": 0,
-            "step": 0, "last_sig": "", "pending_validate": False, "opens": 0, "progress_mark": -1, "stall": 0,
+            "step": 0, "last_sig": "", "pending_validate": False, "opens": 0, "progress_mark": -1, "stall": 0, "unchanged": 0,
             "status": "run",
         }
         # recursion_limit counts node executions (~4 per ReAct cycle); the in-node
@@ -669,7 +669,9 @@ class AgentController:
         if self.tools is not None and (task.executor == "api" or s.tools_in_ui_tasks):
             catalog = self.tools.catalog()
         user = build_action_user(task.goal, task.facts, plan_summary, task.history, screen,
-                                 max_elements=s.max_elements_in_prompt, ocr_items=ocr,
+                                 max_elements=(s.desktop_max_elements_in_prompt
+                                               if task.executor == "desktop"
+                                               else s.max_elements_in_prompt), ocr_items=ocr,
                                  feedback=feedback, executor=task.executor,
                                  tools_catalog=catalog, tool_results=task.tool_results[-5:],
                                  memories=task.memory_context)
@@ -680,14 +682,25 @@ class AgentController:
         # trees the text path is both better and cheaper, so paying for an image is waste.
         n = len(screen.elements)
         use_vision = bool(screen.screenshot_b64) and (
-            n <= s.vision_sparse_max or (bool(feedback) and n <= s.vision_stuck_max))
+            n <= s.vision_sparse_max or (bool(feedback) and n <= s.vision_stuck_max)
+            # Desktop apps (canvas editors, web apps) often draw what matters: when stuck,
+            # LOOK at the screenshot instead of guessing (live: blind taps in Canva).
+            or (bool(feedback) and task.executor == "desktop"))
         attempts = [screen.screenshot_b64, None] if use_vision else [None, None]
         for image in attempts:
             try:
                 data = await self.llm.complete_json(
                     ACTION_SYSTEM, user, temperature=0.1,
                     max_tokens=s.action_max_tokens, image_b64=image)
-                return AgentAction(**data)
+                action = AgentAction(**data)
+                if (action.type == ActionType.TAP_XY and screen.screenshot_b64
+                        and not screen.ocr_items):
+                    # A coordinate tap: read the screen text first so the POLICY can see
+                    # what is under that point (a "Pay"/"Send"/"Delete" button).
+                    from ..vision.ocr import ocr_items as _ocr
+                    screen.ocr_items = await asyncio.get_event_loop().run_in_executor(
+                        None, _ocr, screen.screenshot_b64)
+                return action
             except (LLMError, ValueError, TypeError) as e:
                 last_err = e
                 log.warning("decide (%s) failed: %s", "vision" if image else "text", e)

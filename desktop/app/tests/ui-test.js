@@ -18,7 +18,8 @@ function check(cond, label) {
 (async () => {
   const app = await electron.launch({
     args: [path.join(__dirname, '..')],
-    env: { ...process.env, ZORO_OFFSCREEN: '1', ZORO_BACKGROUND_ONLY: '1' },
+    env: { ...process.env, ZORO_OFFSCREEN: '1', ZORO_BACKGROUND_ONLY: '1',
+           ZORO_USER_DATA: require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'zoro-ui-')) },
   });
   const page = await app.firstWindow();
   page.on('pageerror', (e) => { console.log('FAIL page error: ' + e.message); failed += 1; });

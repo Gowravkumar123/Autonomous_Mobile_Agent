@@ -62,6 +62,7 @@ MAX_REACT_ATTEMPTS = 4         # reflection re-loop cap (ReAct self-correction)
 MAX_QUESTIONS = 3              # clarifying questions per task (breaks ask-loops)
 MAX_SKIPPED_CONFIRMS = 2       # after this, a go/no-go question goes to the user for real
 STALL_LIMIT = 5                # cycles with no executed action/tool/state change -> stop
+NO_PROGRESS_LIMIT = 6          # actions in a row that change nothing on screen -> ask the user
                                # (found by tracing: a silent ask-loop burned 42 LLM calls)
 
 _GO = re.compile(r"^(yes|yeah|ok|okay|sure|save|confirm|proceed|go ahead|continue|do it|send|"
@@ -101,6 +102,7 @@ class AgentState(TypedDict, total=False):
     opens: int                            # deterministic open_app attempts (bootstrap)
     progress_mark: int                    # len(history)+tool results at the last cycle
     stall: int                            # consecutive cycles without any progress
+    unchanged: int                        # consecutive actions that changed nothing on screen
     status: str                           # run | done | failed | waiting | cancelled
 
 
@@ -272,6 +274,37 @@ def build_react_graph(controller):
                 react_attempts = 0      # it worked (or wasn't expected to change the screen)
         updates["react_attempts"] = react_attempts
 
+        # --- no-progress guard: actions keep running but the SCREEN never changes (live:
+        #     ~40 scrolls / blind taps in Canva). Stop guessing and ASK the user how to
+        #     proceed (their answer becomes guidance); if questions are used up, stop. ---
+        if state.get("pending_validate") and action is not None:
+            same = _screen_sig(screen) == state.get("last_sig", "")
+            unchanged = state.get("unchanged", 0) + 1 if same else 0
+            updates["unchanged"] = unchanged
+            if unchanged >= NO_PROGRESS_LIMIT:
+                updates["unchanged"] = 0
+                asked = sum(1 for e in task.events if e.kind == "state_change"
+                            and e.detail == "needs clarification")
+                if asked >= MAX_QUESTIONS:
+                    task.summary = ("[UNVERIFIED] I couldn't make progress on this screen — "
+                                    "my last actions changed nothing. Please check it.")
+                    task.set_state(TaskState.WAITING_FOR_USER,
+                                   f"no visible progress for {NO_PROGRESS_LIMIT} actions")
+                    updates["status"] = "waiting"
+                    return updates
+                facts = await c._ask_user(task, [
+                    f"I'm stuck: my last {NO_PROGRESS_LIMIT} actions didn't change the screen "
+                    f"({screen.activity[:80]}). What should I do — or say stop?"])
+                answer = str((facts or {}).get("clarification_answer", "")).strip()
+                if not answer or answer.lower() in ("stop", "cancel", "no"):
+                    task.set_state(TaskState.CANCELLED, "stopped by the user after getting stuck")
+                    updates["status"] = "cancelled"
+                    return updates
+                task.facts["user_guidance"] = answer
+                task.set_state(TaskState.RUNNING)
+                updates["feedback"] = (f"The user's guidance after you got stuck: {answer!r}. "
+                                       f"Follow it; do not repeat what you already tried.")
+
         # --- scroll-streak nudge: the model tends to scroll past the control it should
         #     tap (e.g. a 'Book tickets' CTA). After 2 scrolls in a row, don't give up —
         #     reflect it toward tapping a visible actionable control before the hard loop
@@ -281,9 +314,9 @@ def build_react_graph(controller):
                 and all(h.startswith("scroll") for h in task.history[-2:])):
             updates["feedback"] = (
                 "You have scrolled twice in a row. STOP scrolling. Look at the elements NOW "
-                "and TAP the most relevant actionable control for the goal — e.g. a 'Book "
-                "tickets' / 'Book' button, the movie, a showtime, or a seat. Only scroll "
-                "again if nothing relevant is visible.")
+                "and act on the most relevant control for the goal that is actually listed "
+                "(e.g. a 'Book tickets' button, a tab, a menu item). Do NOT guess coordinates "
+                "for something you cannot see — if it isn't listed, use ask_user.")
             c.store.publish(task.id, "reflect", "scroll streak — nudging a tap")
 
         # --- stall guard (cost protection): no executed action, tool call or answered

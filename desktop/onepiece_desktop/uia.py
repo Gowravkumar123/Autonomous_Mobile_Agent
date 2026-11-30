@@ -57,6 +57,9 @@ CLICKABLE = {"Button", "CheckBox", "RadioButton", "Hyperlink", "MenuItem", "List
              "TabItem", "ComboBox", "TreeItem", "SplitButton", "DataItem", "MenuBarItem"}
 EDITABLE = {"Edit", "Document"}
 SKIP_SUBTREE = {"TitleBar", "ScrollBar", "Thumb"}
+BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe"}
+# Browser controls worth keeping above the page (everything else in the toolbar is noise).
+BROWSER_KEEP = ("address and search bar", "back", "forward", "reload", "search or enter")
 CONTAINERS = {"Pane", "Group", "Custom", "Window", "ToolBar", "MenuBar", "StatusBar", "List",
               "Tree", "Table", "DataGrid", "Tab", "Header", "Menu"}
 
@@ -253,10 +256,77 @@ class WindowsDesktop:
                                           f"with open_app, or stop."}],
                     "screenshot_b64": None}
         elements: list[dict] = []
-        self._walk(win, 0, -1, elements)
+        activity = title[:240]
+        if exe in BROWSERS:
+            url = self._walk_browser(win, elements)
+            if url:
+                activity = f"{title[:160]} | {url[:200]}"
+        else:
+            self._walk(win, 0, -1, elements)
         shot = capture_window(win.NativeWindowHandle) if self.screenshots else None
-        return {"app_package": exe, "activity": title[:240], "elements": elements,
+        return {"app_package": exe, "activity": activity, "elements": elements,
                 "screenshot_b64": shot, "is_keyboard_open": False}
+
+    def _walk_browser(self, win, out: list[dict]) -> str:
+        """Browsers: the web PAGE is what matters. Live, Chrome's 150-element budget was
+        spent entirely on tabs/toolbar/bookmarks and the page (deeper than the depth cap)
+        never reached the model, so it clicked blind. Keep only the address bar + nav
+        buttons, then read the page Document deeper, with a bigger budget."""
+        url = ""
+        docs: list = []
+        stack = [(win, 0)]
+        chrome_els: list = []
+        while stack:
+            node, depth = stack.pop(0)
+            try:
+                child = node.GetFirstChildControl()
+            except Exception:
+                continue
+            while child is not None:
+                try:
+                    role = child.ControlTypeName.removesuffix("Control")
+                    if role == "Document":
+                        docs.append(child)          # don't descend: the page is walked below
+                    elif role not in SKIP_SUBTREE and depth < 12:
+                        name = (child.Name or "").strip().lower()
+                        if role == "Edit" and ("address" in name or "search" in name):
+                            chrome_els.append((child, role))
+                            vp = _pattern(child, "ValuePattern")
+                            url = (vp.Value if vp is not None else "") or url
+                        elif role == "Button" and name in BROWSER_KEEP:
+                            chrome_els.append((child, role))
+                        stack.append((child, depth + 1))
+                except Exception:
+                    pass
+                child = child.GetNextSiblingControl()
+        # Chrome has several Document nodes (hidden side panels are empty); the visible page
+        # is the one named like the window title, else the first that has content.
+        page_title = (win.Name or "").rsplit(" - ", 1)[0].strip().lower()
+        doc = next((d for d in docs if (d.Name or "").strip()
+                    and page_title.startswith((d.Name or "").strip().lower()[:40])), None)
+        if doc is None:
+            doc = next((d for d in docs if d.GetFirstChildControl() is not None), None)
+        for c, role in chrome_els[:6]:
+            el = self._element(c, role, 0, -1, len(out))
+            if el is not None:
+                out.append(el)
+        if doc is not None:
+            page_ref = len(out)
+            out.append({"ref": page_ref, "depth": 0, "parent": -1, "role": "WebPage",
+                        "text": (doc.Name or "")[:120], "desc": "page content below",
+                        "resource_id": "", "clickable": False, "editable": False,
+                        "scrollable": True, "checked": None, "enabled": True,
+                        "bounds": _rect(doc)})
+            self._refs[page_ref] = doc
+            self._meta[page_ref] = {"role": "Document", "password": False,
+                                    "hwnd": doc.NativeWindowHandle or 0, "label": "page"}
+            saved = (self.max_depth, self.max_elements)
+            self.max_depth, self.max_elements = 40, len(out) + 230
+            try:
+                self._walk(doc, 1, page_ref, out)
+            finally:
+                self.max_depth, self.max_elements = saved
+        return url
 
     def _walk(self, ctl, depth: int, parent: int, out: list[dict]) -> None:
         if depth > self.max_depth:
@@ -280,6 +350,11 @@ class WindowsDesktop:
 
     def _element(self, c, role: str, depth: int, parent: int, ref: int) -> dict | None:
         name = (c.Name or "").strip()
+        # A label that just repeats its kept parent (Canva: TabItem 'Text' > Text 'Text')
+        # is noise that eats the element budget.
+        if role == "Text" and parent in self._meta and \
+                self._meta[parent]["label"].strip().lower() == name.lower():
+            return None
         aid = c.AutomationId or ""
         editable = False
         value = ""
@@ -510,6 +585,14 @@ class WindowsDesktop:
                     self._launched[key] = w.NativeWindowHandle
                     return {"ok": True}
         return {"ok": False, "error": f"launched {name} but no allowlisted window appeared"}
+
+
+def _rect(c) -> list[int]:
+    try:
+        r = c.BoundingRectangle
+        return [r.left, r.top, r.right, r.bottom]
+    except Exception:
+        return []
 
 
 def _pid_of(hwnd: int) -> int:
