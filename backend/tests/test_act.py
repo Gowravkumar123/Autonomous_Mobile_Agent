@@ -233,7 +233,23 @@ async def answered_question_reaches_model() -> None:
     check("'Warm'" in fb and "do NOT ask" in fb, "...with feedback to continue, not ask again")
 
 
+def plan_drops_unrequested_steps() -> None:
+    """Live (twice): 'pamphlet using ChatGPT' plans grew copy/Docs/PDF steps -> Copy loop."""
+    from app.agent.intent import _drop_unrequested
+    plan = ["Open chatgpt.com", "Type the request", "Send it", "Wait for the pamphlet",
+            "Copy the pamphlet text from the response",
+            "Open a document editor (e.g., Google Docs) and paste the text", "Export as PDF"]
+    got = _drop_unrequested(plan, "create a happy married life roshan pamphlet using chatgpt")
+    check(got == plan[:4], f"copy/Docs/PDF steps dropped when not asked ({len(got)} steps left)")
+    got = _drop_unrequested(plan, "write a pamphlet in chatgpt and copy it")
+    check("Copy the pamphlet text from the response" in got and "Export as PDF" not in got,
+          "...but kept when the user asked for it ('and copy it')")
+    check(_drop_unrequested(["Open the copywriting tool"], "x") == ["Open the copywriting tool"],
+          "whole words only ('copywriting' is not 'copy')")
+
+
 async def main() -> None:
+    plan_drops_unrequested_steps()
     await scroll_fallback()
     await answer_in_summary()
     await no_progress_guard()

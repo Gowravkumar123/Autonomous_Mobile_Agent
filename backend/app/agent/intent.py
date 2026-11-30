@@ -107,6 +107,25 @@ async def analyze_intent(task: Task, llm: LLMRouter,
              facts=task.facts, clarifications=task.clarifications)
 
 
+# Plan steps the planner keeps adding although nobody asked (live, twice: "create a
+# pamphlet using ChatGPT" grew copy -> Docs/Word -> format -> PDF steps, and the agent
+# clicked Copy in a loop). Dropped unless the user's own words ask for that.
+_EXTRA_STEP_WORDS = ("copy", "clipboard", "paste", "export", "pdf", "download", "print",
+                     "share", "google docs", "microsoft word", "document editor")
+
+
+def _drop_unrequested(steps: list, prompt: str) -> list:
+    asked = (prompt or "").lower()
+    keep = []
+    for st in steps:
+        low = str(st).lower()
+        hits = [w for w in _EXTRA_STEP_WORDS if re.search(rf"\b{re.escape(w)}\b", low)]
+        if hits and not any(re.search(rf"\b{re.escape(w)}\b", asked) for w in hits):
+            continue
+        keep.append(st)
+    return keep or steps
+
+
 async def make_plan(task: Task, llm: LLMRouter) -> None:
     from ..config import get_settings
     s = get_settings()
@@ -116,7 +135,7 @@ async def make_plan(task: Task, llm: LLMRouter) -> None:
             PLAN_SYSTEM, build_plan_user(task.goal, task.facts, skill.playbook,
                                          task.memory_context),
             temperature=0.2, max_tokens=s.plan_max_tokens)
-        task.plan = data.get("steps") or []
+        task.plan = _drop_unrequested(data.get("steps") or [], task.prompt)
         task.approval_boundary = data.get("approval_boundary") or skill.approval_boundary
     except LLMError as e:
         log.warning("planning failed, using skill defaults: %s", e)
