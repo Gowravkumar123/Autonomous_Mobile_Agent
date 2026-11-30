@@ -252,8 +252,26 @@ class WindowsDesktop:
 
     # ---- observe -----------------------------------------------------------
     def observe(self) -> dict:
+        lost = bool(self.target_hwnd) and not user32.IsWindow(self.target_hwnd)
         win = self._target()
         self._refs, self._meta = {}, {}
+        if win is None and lost:
+            # Live: the user closed the Chrome window Zoro was working in, and the agent
+            # kept reopening browsers (even asked for Edge). Never take another window as a
+            # replacement (it could be the user's) — tell the model and let it ask.
+            gone = self.target_hwnd
+            self.target_hwnd = 0
+            self._launched = {k: h for k, h in self._launched.items() if h != gone}
+            o = self._overview() if self.overview else {
+                "app_package": "desktop", "activity": "no target window",
+                "elements": [], "screenshot_b64": None}
+            o["activity"] = "WINDOW CLOSED"
+            o["elements"].insert(0, {
+                "ref": len(o["elements"]), "role": "Text",
+                "text": "The window you were working in was CLOSED — most likely by the user. "
+                        "Do NOT reopen apps on your own: use ask_user to ask whether to "
+                        "continue (and how), or `fail` if the user wants to stop."})
+            return o
         if win is None:
             if self.overview:
                 return self._overview()

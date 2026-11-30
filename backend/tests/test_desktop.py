@@ -437,9 +437,39 @@ def unit_open_app() -> None:
         uia.exe_of_pid, uia.subprocess.Popen, uia.user32.IsWindow = real_exe, real_popen, real_iswin
 
 
+def unit_closed_window() -> None:
+    """Live: the user closed Zoro's Chrome window; the agent kept reopening browsers.
+    It must be TOLD the window was closed, and must not adopt another (user's) window."""
+    import onepiece_desktop.uia as uia
+
+    class W:
+        def __init__(self, h, name, pid):
+            self.NativeWindowHandle, self.Name, self.ProcessId = h, name, pid
+    windows = [W(1, "Inbox - Gmail - Google Chrome", 10)]
+    real = (uia.exe_of_pid, uia.user32.IsWindow)
+    uia.exe_of_pid = lambda pid: {10: "chrome.exe"}[pid]
+    uia.user32.IsWindow = lambda h: any(w.NativeWindowHandle == h for w in windows)
+    try:
+        d = WindowsDesktop(safety(allowed_processes={"chrome.exe"}),
+                           apps={"chrome": "chrome.exe --new-window"}, overview=True)
+        d._windows = lambda: list(windows)
+        d.target_hwnd, d._launched = 5, {"chrome": 5}          # 5 was closed by the user
+        o = d.observe()
+        check(o["activity"] == "WINDOW CLOSED" and "CLOSED" in o["elements"][0]["text"]
+              and "ask_user" in o["elements"][0]["text"],
+              "user closed Zoro's window -> the agent is told so (and to ask, not reopen)")
+        check(d.target_hwnd == 0 and "chrome" not in d._launched,
+              "...the user's own Gmail window is NOT taken as a replacement")
+        check(d.observe()["activity"] == "Open apps (overview)", "...said once, then the overview")
+        d.close()
+    finally:
+        uia.exe_of_pid, uia.user32.IsWindow = real
+
+
 async def main() -> None:
     unit_safety()
     unit_open_app()
+    unit_closed_window()
     await unit_adapter()
     await e2e()
     print(f"\nDESKTOP PASS  ({PASS} checks)")
