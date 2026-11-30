@@ -173,6 +173,10 @@ def build_react_graph(controller):
             task.set_state(TaskState.CANCELLED, "cancelled by user")
             return {"status": "cancelled"}
         if step >= MAX_STEPS:
+            # Live (Canva): the task ended FAILED with an empty result in the app — say why.
+            task.error = (f"Stopped after {MAX_STEPS} steps without finishing. Last step: "
+                          f"{task.history[-1] if task.history else 'none'}. Try a more "
+                          "specific request, or split it into smaller tasks.")
             task.set_state(TaskState.FAILED, f"gave up after {MAX_STEPS} steps")
             return {"status": "failed"}
 

@@ -32,7 +32,7 @@ os.environ["MEMORY_LEARN"] = "false"
 os.environ["BROWSER_ENABLED"] = "false"
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "desktop"))
+sys.path.append(str(ROOT / "desktop"))   # after backend/: desktop/app (Electron) must not shadow app
 
 from onepiece_desktop.engine import Engine                # noqa: E402
 
@@ -239,11 +239,18 @@ async def main() -> None:
         await ui.send({"type": "kill"})
         check(await ui.wait(lambda: any(e.get("kill_switch") for e in ui.of("hello"))),
               "kill switch from the app engages")
-        n_err = len(ui.of("error"))
-        await ui.send({"type": "start_task", "prompt": "anything"})
-        check(await ui.wait(lambda: len(ui.of("error")) > n_err) and
-              "kill switch" in ui.of("error")[-1]["message"],
-              "...and blocks new tasks until reset")
+        n_res = len(ui.of("result"))
+        await ui.send({"type": "start_task", "prompt": "Pick seat A1 after the kill"})
+        check(await ui.wait(lambda: any("Kill switch was on" in s.get("text", "")
+                                        for s in ui.of("step"))) and
+              not eng.safety.engaged and not eng.safety.stop_file.exists(),
+              "a new task from the app releases the kill switch (and says so)")
+        await ui.wait(lambda: len(ui.of("result")) > n_res, 60)
+        # Live: the mouse-corner kill latches only in memory (no STOP file) and the app
+        # showed "Kill switch off" while every action was refused.
+        eng.safety._killed = "mouse moved to the top-left corner"
+        check(eng.hello()["kill_switch"] == "mouse moved to the top-left corner",
+              "a mouse-corner kill shows in the app")
         await ui.send({"type": "reset_kill"})
         check(await ui.wait(lambda: not ui.of("hello")[-1].get("kill_switch")), "reset clears it")
         check(not app_has_focus(), "the test app never took focus")

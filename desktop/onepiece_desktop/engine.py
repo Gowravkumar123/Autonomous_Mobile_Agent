@@ -231,7 +231,10 @@ class Engine:
                 "connected": bool(self.agent and self.agent.connected.is_set()),
                 "task_id": self.task_id, "task_state": self.task_state,
                 "permissions": sorted(self.perms.always),
-                "kill_switch": self.safety.check_kill() if self.safety.stop_file.exists() else ""}
+                # The mouse-corner kill only latches in memory (no STOP file) — live, the
+                # app showed "Kill switch off" while every action was being refused.
+                "kill_switch": self.safety.engaged or
+                (self.safety.check_kill() if self.safety.stop_file.exists() else "")}
 
     async def emit(self, event: dict) -> None:
         dead = []
@@ -318,9 +321,16 @@ class Engine:
             return
         if not self.paired:
             raise RuntimeError("not paired with a server yet")
-        if self.safety.stop_file.exists():
-            raise RuntimeError("the kill switch is on — reset it first")
-        self.perms.new_task()                    # "Allow once" grants end with a task
+        reason = self.safety.engaged or (self.safety.check_kill()
+                                         if self.safety.stop_file.exists() else "")
+        if reason:
+            # The user starting a new task from the app is a clear "carry on": release the
+            # kill switch (it stopped the PREVIOUS task) and say so, instead of refusing
+            # every action of the new one.
+            self.safety.reset_kill()
+            self.safety.log({"event": "kill_switch_reset", "reason": "new task from the app"})
+            await self.emit(self.hello())
+        self.perms.new_task()                   # "Allow once" grants end with a task
         self._denied.clear()
         self._sync_allowed()
         if self.desktop is not None:
@@ -329,6 +339,10 @@ class Engine:
         self.task_id, self.task_state = r["task_id"], r.get("state", "CREATED")
         await self.emit({"type": "task", "task_id": self.task_id, "state": self.task_state,
                          "prompt": prompt})
+        if reason:
+            await self.emit({"type": "step", "task_id": self.task_id, "kind": "note",
+                             "text": f"Kill switch was on ({reason}); released because you "
+                                     "started a new task."})
         if self._events_task:
             self._events_task.cancel()
         self._events_task = asyncio.create_task(self._follow(self.task_id))

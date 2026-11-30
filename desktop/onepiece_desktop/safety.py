@@ -99,6 +99,11 @@ class Safety:
             self.log({"event": "kill_switch", "reason": reason})
         return self._killed
 
+    @property
+    def engaged(self) -> str:
+        """The latched kill reason, without probing the cursor ('' if not engaged)."""
+        return self._killed
+
     def reset_kill(self) -> None:
         self._killed = ""
         try:

@@ -36,6 +36,14 @@ gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
 WM_KEYDOWN, WM_KEYUP, WM_CHAR, VK_RETURN = 0x0100, 0x0101, 0x0102, 0x0D
+VK_DELETE = 0x2E
+
+
+def _is_address_bar(meta: dict) -> bool:
+    """The browser's own URL box (Chrome 'Address and search bar', Edge 'Search or enter...')."""
+    label = (meta.get("label") or "").lower()
+    return (not meta.get("web") and meta.get("role") == "Edit"
+            and ("address" in label or label.startswith("search or enter")))
 
 # 64-bit handles: without explicit types ctypes truncates them to C int.
 _H = ctypes.c_void_p
@@ -446,6 +454,14 @@ class WindowsDesktop:
                 vp = _pattern(target, "ValuePattern")
                 if vp is not None and not vp.IsReadOnly:
                     vp.SetValue(text)
+                    if _is_address_bar(meta) and target.NativeWindowHandle:
+                        # Live: 'canva.com' was inline-autocompleted to an old design's
+                        # editor URL and Enter opened that. Delete drops the completion so
+                        # Enter goes exactly where we typed (posted: no real keyboard).
+                        h = target.NativeWindowHandle
+                        user32.PostMessageW(h, WM_KEYDOWN, VK_DELETE, 0x01530001)
+                        user32.PostMessageW(h, WM_KEYUP, VK_DELETE, 0xC1530001)
+                        time.sleep(0.1)
                 elif self.input_mode == "mouse":
                     # No ValuePattern (rich text / browser omnibox): real keystrokes.
                     win.SetActive()

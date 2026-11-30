@@ -227,7 +227,15 @@ DESKTOP_HINT = (
     "`scroll` scrolls a list. `open_app` with a window title or app name switches to that "
     "window (only allowlisted apps). File paths must be inside the user's workspace folder. "
     "There is no back/home button — tap the app's own controls. If an action comes back "
-    "REFUSED, do not repeat it; choose another way or `fail` with the reason.\n")
+    "REFUSED, do not repeat it; choose another way or `fail` with the reason.\n"
+    "IN A BROWSER (chrome.exe / msedge.exe): the address bar is ONLY for web addresses — to "
+    "go to a site, `type` its address (e.g. `www.canva.com`) into it and `enter`. To search "
+    "INSIDE a site (templates, products, files), use the page's own search box (an element "
+    "after `WebPage`), never the address bar. If you land inside an unrelated existing "
+    "document, design or editor, go back to the site's home page instead of working there.\n"
+    "NEVER change, overwrite or delete the user's EXISTING documents, designs, files or "
+    "messages unless the task explicitly says to. To make something new, CREATE a new one "
+    "(e.g. 'Create a design' / 'New', or a template opened as a new design).\n")
 
 
 API_HINT = (
