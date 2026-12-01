@@ -128,7 +128,8 @@ def build_plan_user(goal: str, facts: dict, playbook: str,
         f"GOAL: {goal}\n"
         f"FACTS: {json.dumps(facts)}\n"
         + _memory_block(memories) +
-        (f"TASK GUIDE (research / learned from past successes — follow it):\n{guide}\n"
+        (f"TASK GUIDE (research / learned from past successes — use it, but the rules "
+         f"above ALWAYS win where they differ):\n{guide}\n"
          if guide else "") +
         f"SKILL PLAYBOOK:\n{playbook}\n"
     )
@@ -210,7 +211,8 @@ ACTION_SYSTEM = (
     "another editor, format, export or save it unless the user asked, and ignore plan steps "
     "that do that.\n"
     "- TASK GUIDE (when present) is how-to knowledge researched or learned for this exact "
-    "kind of task: follow it unless the screen clearly shows otherwise. The PLAN marks each "
+    "kind of task: use it, but these RULES always win where it differs, and the screen beats "
+    "both. The PLAN marks each "
     "step [done]/[NOW]/[todo]: work on the [NOW] step and report its number in `plan_step`; "
     "move on to the next number once a step is achieved.\n"
     "- RECENT ACTIONS is your memory: each line names what you acted on, and '-> no visible "

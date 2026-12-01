@@ -39,6 +39,35 @@ WM_KEYDOWN, WM_KEYUP, WM_CHAR, VK_RETURN = 0x0100, 0x0101, 0x0102, 0x0D
 VK_DELETE = 0x2E
 
 
+UIA_ARIA_ROLE = 30101          # UIA_AriaRolePropertyId
+TREESCOPE_DESCENDANTS = 4
+
+
+def _open_dialogs(doc, limit: int = 2) -> list:
+    """Visible role=dialog/alertdialog nodes in a web page — one native FindAll (fast),
+    not a Python tree walk."""
+    import uiautomation as auto
+    try:
+        from uiautomation import uiautomation as _core
+        uia = _core._AutomationClient.instance().IUIAutomation
+        cond = uia.CreateOrCondition(uia.CreatePropertyCondition(UIA_ARIA_ROLE, "dialog"),
+                                     uia.CreatePropertyCondition(UIA_ARIA_ROLE, "alertdialog"))
+        arr = doc.Element.FindAll(TREESCOPE_DESCENDANTS, cond)
+        out = []
+        for i in range(arr.Length if arr else 0):
+            c = auto.Control.CreateControlFromElement(arr.GetElement(i))
+            try:
+                r = c.BoundingRectangle
+                if c is not None and r.width() > 0 and r.height() > 0 and not c.IsOffscreen:
+                    out.append(c)
+            except Exception:
+                continue
+        return out[-limit:]          # the most recently added are on top
+    except Exception as e:
+        log.debug("dialog search failed: %s", e)
+        return []
+
+
 def _is_password(c) -> bool:
     try:
         return bool(c.IsPassword)
@@ -359,8 +388,25 @@ class WindowsDesktop:
             self._meta[page_ref] = {"role": "Document", "password": False,
                                     "hwnd": doc.NativeWindowHandle or 0, "label": "page"}
             saved = (self.max_depth, self.max_elements)
-            self.max_depth, self.max_elements = 40, len(out) + 230
             try:
+                # Open dialogs FIRST. Live (Canva): popups ('Create a design', template
+                # previews) sit at the END of a huge page, past the element budget, so the
+                # agent never saw them and clicked the button behind them 13 times.
+                for dlg in _open_dialogs(doc):
+                    d_ref = len(out)
+                    out.append({"ref": d_ref, "depth": 1, "parent": page_ref, "role": "Dialog",
+                                "text": (dlg.Name or "")[:120],
+                                "desc": "OPEN DIALOG on top of the page — use its controls "
+                                        "(listed next) or close it",
+                                "resource_id": "", "clickable": False, "editable": False,
+                                "scrollable": False, "checked": None, "enabled": True,
+                                "bounds": _rect(dlg)})
+                    self._refs[d_ref] = dlg
+                    self._meta[d_ref] = {"role": "Dialog", "password": False,
+                                         "hwnd": 0, "label": dlg.Name or "dialog"}
+                    self.max_depth, self.max_elements = 40, len(out) + 120
+                    self._walk(dlg, 2, d_ref, out)
+                self.max_depth, self.max_elements = 40, len(out) + 230
                 self._walk(doc, 1, page_ref, out)
             finally:
                 self.max_depth, self.max_elements = saved
@@ -533,11 +579,11 @@ class WindowsDesktop:
                 vp = _pattern(target, "ValuePattern")
                 if vp is not None and not vp.IsReadOnly:
                     vp.SetValue(text)
-                    if _is_address_bar(meta) and target.NativeWindowHandle:
+                    if _is_address_bar(meta) and (target.NativeWindowHandle or win.NativeWindowHandle):
                         # Live: 'canva.com' was inline-autocompleted to an old design's
                         # editor URL and Enter opened that. Delete drops the completion so
                         # Enter goes exactly where we typed (posted: no real keyboard).
-                        h = target.NativeWindowHandle
+                        h = target.NativeWindowHandle or win.NativeWindowHandle   # omnibox has no own hwnd
                         user32.PostMessageW(h, WM_KEYDOWN, VK_DELETE, 0x01530001)
                         user32.PostMessageW(h, WM_KEYUP, VK_DELETE, 0xC1530001)
                         time.sleep(0.1)
@@ -563,7 +609,8 @@ class WindowsDesktop:
                 return self._settled()
             if t == "enter":
                 target = c if c is not None else getattr(self, "_last_edit", None)
-                hwnd = target.NativeWindowHandle if target is not None else 0
+                hwnd = ((target.NativeWindowHandle or win.NativeWindowHandle)   # web/omnibox: the window routes it to focus
+                        if target is not None else 0)
                 if hwnd:
                     user32.PostMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 0x001C0001)
                     user32.PostMessageW(hwnd, WM_CHAR, VK_RETURN, 0x001C0001)

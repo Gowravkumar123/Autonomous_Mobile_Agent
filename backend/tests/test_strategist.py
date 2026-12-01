@@ -39,7 +39,9 @@ class FakeLLM:
         if system is strategist.REPLAN_SYSTEM:
             self.calls.append("replan")
             return {"steps": ["Use Canva's search box for 'birthday card'",
-                              "Open the first template"], "why": "the menu was a dead end"}
+                              "Open the first template",
+                              "Click Share and Download the card as PDF"],
+                    "why": "the menu was a dead end"}
         if system is strategist.COMPACT_SYSTEM:
             self.calls.append("compact")
             return {"summary": "Opened Canva home; 'Create a design' menu was a dead end."}
@@ -136,6 +138,8 @@ async def live_plan_and_compaction() -> None:
     check(ok and t.plan[0] == "Open Canva" and t.plan[1].startswith("Use Canva's search")
           and t.plan_step == 1 and t.replans == 1,
           "replan keeps finished steps and rewrites the rest from the current screen")
+    check(not any("Download" in st for st in t.plan),
+          "a rewritten plan drops steps the user didn't ask for (Download)")
     t.replans = strategist.MAX_REPLANS
     check(not await strategist.replan(t, llm, screen, "again"), "replanning is capped")
 
