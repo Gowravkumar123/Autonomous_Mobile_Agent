@@ -542,10 +542,19 @@ class WindowsDesktop:
                         user32.PostMessageW(h, WM_KEYUP, VK_DELETE, 0xC1530001)
                         time.sleep(0.1)
                 elif self.input_mode == "mouse":
-                    # No ValuePattern (rich text / browser omnibox): real keystrokes.
+                    # No ValuePattern (rich text, web editors): real keystrokes — but only
+                    # into something that edits text. On a web canvas (Canva) stray keys
+                    # are SHORTCUTS (T = new text box, R = rectangle...), not text.
+                    role = (target.ControlTypeName or "").removesuffix("Control")
+                    if role not in EDITABLE and not _has(target, "TextPattern"):
+                        return {"ok": False, "error": f"the focused element ({role}) is not a "
+                                "text field — double_tap the text you want to change first"}
                     win.SetActive()
                     target.SetFocus()
                     import uiautomation as auto
+                    # Replace, like SetValue does: live, typing into a template's text box
+                    # appended to its placeholder instead of replacing it.
+                    auto.SendKeys("{Ctrl}a", waitTime=0.05)
                     auto.SendKeys(_escape_sendkeys(text), waitTime=0.05)
                 else:
                     return {"ok": False, "error": "this field only accepts real keystrokes "
