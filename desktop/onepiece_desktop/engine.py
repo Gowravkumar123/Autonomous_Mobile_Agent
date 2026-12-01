@@ -40,6 +40,8 @@ log = logging.getLogger("onepiece.engine")
 OWN_EXES = ("zoro.exe", "electron.exe", "zoro desktop.exe")
 PERMISSION_TIMEOUT_S = 50.0      # < the server's 60 s act/observe timeout
 SCREEN_MIN_INTERVAL_S = 0.8
+TERMINAL = ("COMPLETED", "FAILED", "CANCELLED")
+FOLLOW_QUIET_S = 30.0             # no task event this long -> re-check the state
 
 
 _PROFILE_DIR = re.compile(r"^(Default|Profile \d{1,3})$")
@@ -384,34 +386,70 @@ class Engine:
         self._events_task = asyncio.create_task(self._follow(self.task_id))
 
     async def stop_task(self) -> None:
-        if self.task_id and self.task_state not in ("COMPLETED", "FAILED", "CANCELLED"):
-            try:
-                await self._api("POST", f"/v1/tasks/{self.task_id}/cancel")
-            except Exception as e:
-                await self.emit({"type": "error", "message": f"stop: {e}"})
         for fut in list(self._perm_pending.values()):
             if not fut.done():
                 fut.set_result("deny")
+        if not self.task_id or self.task_state in TERMINAL:
+            return
+        try:
+            await self._api("POST", f"/v1/tasks/{self.task_id}/cancel")
+        except Exception as e:
+            await self.emit({"type": "error", "message": f"stop: {e}"})
+            return
+        # Live: Stop "did nothing" - the server cancelled the task, but the app only learns
+        # states from the event stream, which had dropped, so it showed "working" forever.
+        # The cancel was accepted: end the task in the app NOW.
+        if self._events_task:
+            self._events_task.cancel()
+        await self._task_event({"kind": "state", "detail": "CANCELLED",
+                                "data": {"summary": "Stopped by you."}})
+
+    async def _catch_up(self, task_id: str) -> None:
+        """Re-read the task's state from the server (events may have been missed)."""
+        try:
+            t = await self._api("GET", f"/v1/tasks/{task_id}")
+        except Exception as e:
+            log.info("catch-up failed: %s", e)
+            return
+        state = t.get("state", "")
+        if state and state != self.task_state and self.task_id == task_id:
+            await self._task_event({"kind": "state", "detail": state,
+                                    "data": {"summary": t.get("summary") or "",
+                                             "error": t.get("error") or ""}})
 
     async def _follow(self, task_id: str) -> None:
-        """Stream the server's events for this task into the app."""
+        """Stream the server's events for this task into the app — reconnecting if the
+        stream drops, and re-checking the state when it goes quiet, so the app can never
+        be left showing a finished/cancelled task as still running."""
         import websockets
         url = self.cfg["server"].replace("https://", "wss://").replace("http://", "ws://")
-        try:
-            async with websockets.connect(f"{url}/v1/tasks/{task_id}/events",
-                                          additional_headers={"Authorization":
-                                                              f"Bearer {self.cfg['token']}"}) as ws:
-                async for raw in ws:
-                    ev = json.loads(raw)
-                    if ev.get("task_id") != task_id:
-                        continue
-                    await self._task_event(ev)
-                    if self.task_state in ("COMPLETED", "FAILED", "CANCELLED"):
-                        return
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            log.warning("task event stream ended: %s", e)
+        delay = 1.0
+        while self.task_id == task_id and self.task_state not in TERMINAL:
+            try:
+                async with websockets.connect(
+                        f"{url}/v1/tasks/{task_id}/events",
+                        additional_headers={"Authorization": f"Bearer {self.cfg['token']}"}) as ws:
+                    delay = 1.0
+                    await self._catch_up(task_id)
+                    while self.task_state not in TERMINAL:
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), FOLLOW_QUIET_S)
+                        except asyncio.TimeoutError:
+                            await self._catch_up(task_id)       # quiet: did it end?
+                            continue
+                        ev = json.loads(raw)
+                        if ev.get("task_id") == task_id:
+                            await self._task_event(ev)
+                    return
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warning("task event stream dropped (%s); reconnecting", e)
+            if self.task_id != task_id:
+                return
+            await self._catch_up(task_id)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 15.0)
 
     async def _task_event(self, ev: dict) -> None:
         kind, detail, data = ev.get("kind"), ev.get("detail", ""), ev.get("data") or {}

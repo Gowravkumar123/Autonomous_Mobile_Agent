@@ -211,6 +211,22 @@ async def main() -> None:
         await ui.wait(lambda: sum(1 for r in ui.of("result") if r["state"] == "CANCELLED") >= 3, 60)
         check(len(ui.of("permission_request")) == n_perm, "...and not asked again after that")
 
+        # ---- Stop works even after the event stream dropped (live: "it is not stopping") ----
+        ui.on_approval = None                              # leave the pay approval pending
+        n_res, n_appr = len(ui.of("result")), len(ui.of("approval_request"))
+        await ui.send({"type": "start_task", "prompt": "Pick seat A1 and wait"})
+        await ui.wait(lambda: len(ui.of("approval_request")) > n_appr, 60)
+        eng._events_task.cancel()                          # the stream dies mid-task
+        await ui.send({"type": "stop"})
+        check(await ui.wait(lambda: len(ui.of("result")) > n_res and
+                            ui.of("result")[-1]["state"] == "CANCELLED", 15),
+              "Stop ends the task in the app even when the event stream had dropped")
+        tid_stop = ui.of("task")[-1]["task_id"]
+        await asyncio.sleep(1)
+        check(app.state.store.get(tid_stop).state.value == "CANCELLED",
+              "...and the task really is cancelled on the server")
+        ui.on_approval = False
+
         # ---- task 3: revoke + deny -> the app is never touched ----
         await ui.send({"type": "permission_revoke", "exe": "powershell.exe"})
         await ui.wait(lambda: ui.of("permissions"))
