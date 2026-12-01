@@ -118,6 +118,10 @@ class AgentAction(BaseModel):
     # For CALL_TOOL: registered tool name and its JSON arguments.
     tool: Optional[str] = Field(None, description="Tool name from the AVAILABLE TOOLS list.")
     args: dict[str, Any] = Field(default_factory=dict, description="Tool arguments (JSON).")
+    # Live planning: which PLAN step (1-based) this action works on, and whether the model
+    # found the plan no longer fits the screen (-> the strategist rewrites the rest).
+    plan_step: Optional[int] = None
+    replan: bool = False
 
     # Risk metadata filled in by the policy engine (NOT trusted from the LLM).
     risk_level: int = 0
@@ -137,6 +141,19 @@ class AgentAction(BaseModel):
             except ValueError:
                 return {}
         return v
+
+    @field_validator("plan_step", mode="before")
+    @classmethod
+    def _coerce_step(cls, v: Any) -> Optional[int]:
+        try:
+            return int(v) if v not in (None, "") else None
+        except (TypeError, ValueError):
+            return None
+
+    @field_validator("replan", mode="before")
+    @classmethod
+    def _coerce_replan(cls, v: Any) -> bool:
+        return str(v).strip().lower() in ("true", "1", "yes") if v is not None else False
 
     @field_validator("options", mode="before")
     @classmethod

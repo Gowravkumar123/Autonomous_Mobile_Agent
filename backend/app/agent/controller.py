@@ -229,6 +229,9 @@ class AgentController:
             await self._execute_phase(task)
             if task.state == TaskState.COMPLETED:
                 asyncio.create_task(self._learn(task))    # off the critical path
+            if task.state == TaskState.COMPLETED or (
+                    task.reported_done and task.state == TaskState.WAITING_FOR_USER):
+                asyncio.create_task(self._learn_playbook(task))
         except Exception as e:  # defensive: never leave a task hung
             log.exception("task %s crashed", task.id)
             import traceback
@@ -551,6 +554,26 @@ class AgentController:
                                items=[m.view() for m in added])
             self._emit(task)
 
+    async def _learn_playbook(self, task: Task) -> None:
+        """Distil what worked into a reusable how-to (strategist). Verified -> used next
+        time; unverified -> pending until the user taps 'Worked' in the app."""
+        from . import strategist
+        try:
+            await strategist.learn_playbook(task, self.llm, self.memory, self._owner(task),
+                                            verified=task.state == TaskState.COMPLETED)
+            self._emit(task)
+        except Exception as e:                      # learning must never break anything
+            log.info("playbook learning failed: %s", e)
+
+    async def feedback(self, task: Task, worked: bool) -> str:
+        """The user's verdict on a finished task: keep or discard its learned playbook."""
+        from . import strategist
+        note = await strategist.apply_feedback(task, self.memory, self._owner(task), worked)
+        task.log("note", f"user feedback: {'worked' if worked else 'did not work'} — {note}")
+        audit(task.id, "feedback", "worked" if worked else "did_not_work", note=note)
+        self._emit(task)
+        return note
+
     async def _plan_phase(self, task: Task) -> None:
         from .. import observability as obs
         with obs.span("plan") as sp:
@@ -577,6 +600,12 @@ class AgentController:
             return
         if notes:
             await self._recall(task)          # include what was just remembered
+        # Strategist: a learned playbook for this kind of task, else research a how-to —
+        # so the plan (and every step) starts from real knowledge of the app.
+        from ..config import get_settings
+        from . import strategist
+        await strategist.prepare_guide(task, self.llm, self.memory, self._owner(task),
+                                       get_settings().research_enabled)
         await make_plan(task, self.llm)
         audit(task.id, "plan", task.goal, skill=task.skill, plan=task.plan)
         self._emit(task)
@@ -647,7 +676,8 @@ class AgentController:
 
     async def _decide(self, task: Task, skill, screen: ScreenObservation,
                       feedback: str = "") -> AgentAction:
-        plan_summary = "; ".join(task.plan) + f"  | BOUNDARY: {task.approval_boundary}"
+        from . import strategist
+        plan_summary = strategist.plan_view(task)
         # When the accessibility tree is sparse/empty but we have a screenshot, OCR the
         # image so the agent can READ names/prices (and tap them) via tap_xy.
         ocr: list[dict] = []
@@ -668,13 +698,15 @@ class AgentController:
         catalog = ""
         if self.tools is not None and (task.executor == "api" or s.tools_in_ui_tasks):
             catalog = self.tools.catalog()
-        user = build_action_user(task.goal, task.facts, plan_summary, task.history, screen,
+        user = build_action_user(task.goal, task.facts, plan_summary,
+                                 task.history[task.summarized_upto:], screen,
                                  max_elements=(s.desktop_max_elements_in_prompt
                                                if task.executor == "desktop"
                                                else s.max_elements_in_prompt), ocr_items=ocr,
                                  feedback=feedback, executor=task.executor,
                                  tools_catalog=catalog, tool_results=task.tool_results[-5:],
-                                 memories=task.memory_context)
+                                 memories=task.memory_context, guide=task.guide,
+                                 progress=task.history_summary)
         last_err: Exception | None = None
         # Populated screens: fast gpt-oss text call from the tree (+ grouping). Vision
         # (qwen + a base64 image = many input tokens) is COST-GATED: only fire it on a

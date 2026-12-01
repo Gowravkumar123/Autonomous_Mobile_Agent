@@ -107,3 +107,4 @@ main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 380px; min-
             border-radius: 8px; padding: 6px 10px; }
 .perms li button { padding: 3px 10px; font-size: 12.5px; }
 #chromeProfile { width: 100%; }
+.result .feedback { margin-top: 10px; }

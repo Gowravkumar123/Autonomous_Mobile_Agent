@@ -556,6 +556,19 @@ async def answer(task_id: str, body: Answer, p: Principal = Depends(principal)):
     return {"ok": await _ctl(task_id, "resolve_answer", facts=body.facts)}
 
 
+class Feedback(BaseModel):
+    worked: bool
+
+
+@app.post("/v1/tasks/{task_id}/feedback")
+async def task_feedback(task_id: str, body: Feedback, p: Principal = Depends(principal)):
+    """'Worked' / 'Didn't work' on a finished task: keeps (approves) or discards the
+    playbook Zoro learned from it. Memory lives in the shared DB, so any worker can do it."""
+    task = await _own_task(p, task_id)
+    note = await app.state.controller.feedback(task, body.worked)
+    return {"ok": True, "note": note}
+
+
 @app.post("/v1/tasks/{task_id}/cancel")
 @app.post("/tasks/{task_id}/cancel")
 async def cancel(task_id: str, p: Principal = Depends(principal)):

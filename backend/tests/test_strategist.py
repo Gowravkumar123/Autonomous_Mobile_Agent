@@ -1,0 +1,163 @@
+"""Strategist: research guide, live plan + replanning, compaction, learned playbooks.
+No real LLM or network: a scripted fake model answers each kind of call."""
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+os.environ.setdefault("GROQ_API_KEY", "")
+os.environ.setdefault("GEMINI_API_KEY", "")
+os.environ.setdefault("DATABASE_URL", "")
+os.environ.setdefault("REDIS_URL", "")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.agent import strategist                       # noqa: E402
+from app.agent.memory import PLAYBOOK, MemoryManager   # noqa: E402
+from app.agent.state import Task                       # noqa: E402
+from app.mobile.schema import ScreenObservation, UiElement  # noqa: E402
+
+PASS = 0
+
+
+def check(cond: bool, label: str) -> None:
+    global PASS
+    assert cond, f"FAIL: {label}"
+    PASS += 1
+    print(f"PASS {label}")
+
+
+class FakeLLM:
+    def __init__(self):
+        self.calls: list[str] = []
+
+    async def complete_json_fast(self, system, user, **kw):
+        if system is strategist.RESEARCH_SYSTEM:
+            self.calls.append("research")
+            return {"guide": "1. Search 'birthday card' in Canva's search box. 2. Open a "
+                             "template, click 'Customise this template'. 3. Double-click the "
+                             "heading and type the message.", "app": "Canva"}
+        if system is strategist.REPLAN_SYSTEM:
+            self.calls.append("replan")
+            return {"steps": ["Use Canva's search box for 'birthday card'",
+                              "Open the first template"], "why": "the menu was a dead end"}
+        if system is strategist.COMPACT_SYSTEM:
+            self.calls.append("compact")
+            return {"summary": "Opened Canva home; 'Create a design' menu was a dead end."}
+        if system is strategist.PLAYBOOK_SYSTEM:
+            self.calls.append("playbook")
+            kind = user.split("GOAL: ")[1].split("\n")[0]
+            if "duplicate" in kind or "birthday" in kind:
+                return {"playbook": "To make a birthday card in Canva: 1. search '<occasion> "
+                                    "card' 2. open a template, 'Customise this template' 3. "
+                                    "double-click the heading, type <message>. Pitfall: blank "
+                                    "designs look bad."}
+            return {"playbook": f"{kind.upper()} workflow — Templates tab, filter {kind}, "
+                                f"size A4 portrait, recolour palette, export none, {kind} done."}
+        raise AssertionError("unexpected call")
+
+
+def task(**kw) -> Task:
+    base = dict(prompt="create a birthday card in canva for shivani", goal="birthday card in Canva",
+                app_hint="Canva", executor="desktop", device_id="desktop-x", owner="desktop-x")
+    base.update(kw)
+    return Task(**base)
+
+
+async def research_and_playbooks() -> None:
+    llm, mem = FakeLLM(), MemoryManager()
+    real_web = strategist._web_notes
+
+    async def no_web(q):
+        return ""
+    strategist._web_notes = no_web
+    try:
+        t = task()
+        await strategist.prepare_guide(t, llm, mem, "desktop-x")
+        check("RESEARCH" in t.guide and "Customise this template" in t.guide and
+              llm.calls == ["research"], "no playbook yet -> research writes a task guide")
+
+        # The task worked (verified): learn a playbook, approved.
+        t.history = ["tap #3 'Search'", "type 'birthday card' into #3", "tap #9 'Template A'",
+                     "tap #12 'Customise this template'", "double-tap #20 'Happy Birthday'",
+                     "type 'Happy Birthday Shivani' into #None"]
+        t.summary = "[OK] card made"
+        await strategist.learn_playbook(t, llm, mem, "desktop-x", verified=True)
+        items = await mem.list("desktop-x")
+        check(any(m.kind == PLAYBOOK for m in items) and t.learned_playbook_id,
+              "a verified success is saved as a playbook")
+        check(not [m for m in await mem.relevant("desktop-x", "birthday card") if m.kind == PLAYBOOK],
+              "playbooks never leak into USER MEMORY (facts about the user)")
+
+        # Next similar task: the playbook is used and research is skipped.
+        llm.calls.clear()
+        t2 = task(prompt="make a greeting card in canva for ravi", goal="greeting card in Canva")
+        await strategist.prepare_guide(t2, llm, mem, "desktop-x")
+        check("LEARNED FROM A PAST SUCCESS" in t2.guide and "research" not in llm.calls
+              and t2.playbook_ids, "next time the learned playbook is used (no research call)")
+
+        # Unverified success -> pending until the user says it worked.
+        t3 = task(goal="poster in Canva", prompt="make a poster")
+        t3.history = ["tap #1 'Templates'"]
+        await strategist.learn_playbook(t3, llm, mem, "desktop-x", verified=False)
+        pid = t3.learned_playbook_id
+        check(pid and (await mem.get(pid)).status == "pending",
+              "an unconfirmed success is learned as PENDING (not used yet)")
+        await strategist.apply_feedback(t3, mem, "desktop-x", worked=True)
+        check((await mem.get(pid)).status == "approved", "'Worked' approves it")
+        t4 = task(goal="flyer in Canva", prompt="make a flyer")
+        t4.history = ["tap #1 'Templates'"]
+        await strategist.learn_playbook(t4, llm, mem, "desktop-x", verified=False)
+        pid4 = t4.learned_playbook_id
+        await strategist.apply_feedback(t4, mem, "desktop-x", worked=False)
+        check(await mem.get(pid4) is None, "'Didn't work' deletes it")
+
+        # A run that re-learns the SAME playbook must not be able to delete the proven one.
+        proven = t.learned_playbook_id
+        t5 = task(goal="duplicate run", prompt="birthday card again")
+        t5.history = ["tap #1 'Templates'"]
+        await strategist.learn_playbook(t5, llm, mem, "desktop-x", verified=False)
+        await strategist.apply_feedback(t5, mem, "desktop-x", worked=False)
+        check(not t5.learned_playbook_id and (await mem.get(proven)) is not None,
+              "a duplicate isn't linked to the new task; 'Didn't work' can't delete the proven one")
+    finally:
+        strategist._web_notes = real_web
+
+
+async def live_plan_and_compaction() -> None:
+    llm = FakeLLM()
+    t = task(plan=["Open Canva", "Create a design", "Pick a card size", "Type the text"])
+    strategist.note_progress(t, 2)
+    view = strategist.plan_view(t)
+    check("1. [done] Open Canva" in view and "2. [NOW] Create a design" in view and
+          "3. [todo]" in view, "plan shows progress (done / NOW / todo)")
+    screen = ScreenObservation(app_package="chrome.exe", activity="Canva",
+                               elements=[UiElement(ref=0, role="Edit", text="Search")])
+    ok = await strategist.replan(t, llm, screen, "two actions changed nothing")
+    check(ok and t.plan[0] == "Open Canva" and t.plan[1].startswith("Use Canva's search")
+          and t.plan_step == 1 and t.replans == 1,
+          "replan keeps finished steps and rewrites the rest from the current screen")
+    t.replans = strategist.MAX_REPLANS
+    check(not await strategist.replan(t, llm, screen, "again"), "replanning is capped")
+
+    # Compaction: 30 actions, window 12 -> the oldest 18 folded into a summary.
+    t.history = [f"tap #{i} 'Thing {i}'" for i in range(30)]
+    did = await strategist.compact(t, llm, keep=12)
+    check(did and t.summarized_upto == 18 and "dead end" in t.history_summary,
+          "long history is compacted into a progress summary")
+    check(not await strategist.compact(t, llm, keep=12), "...not again until 8 more pile up")
+    from app.llm.prompts import build_action_user
+    p = build_action_user(t.goal, {}, strategist.plan_view(t), t.history[t.summarized_upto:],
+                          screen, executor="desktop", progress=t.history_summary)
+    recent = p.split("RECENT ACTIONS:")[1]
+    check("PROGRESS SO FAR" in recent and "Thing 29" in recent and "Thing 3'" not in recent,
+          "prompt = summary + recent actions only (small context)")
+
+
+async def main() -> None:
+    await research_and_playbooks()
+    await live_plan_and_compaction()
+    print(f"\nSTRATEGIST PASS  ({PASS} checks)")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

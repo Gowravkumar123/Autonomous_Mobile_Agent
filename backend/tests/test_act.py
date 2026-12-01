@@ -202,6 +202,40 @@ async def history_names_elements_and_outcomes() -> None:
           "...which the model sees in RECENT ACTIONS next step")
 
 
+async def replans_after_two_misses() -> None:
+    """Strategist in the real loop: two no-effect actions -> the rest of the plan is
+    rewritten, and the next decision sees the revised plan."""
+    from app.agent import strategist
+    devices = DeviceRegistry()
+    c = AgentController(LLMRouter(Settings(groq_api_key="", gemini_api_key="")),
+                        PolicyEngine(0), devices, TaskStore(), MemoryManager())
+    dev = TextBoxScreen()
+    dev.device_id = "desktop-rp"
+    devices.add(dev)                                   # type: ignore[arg-type]
+
+    async def fake_fast(system, user, **kw):
+        if system is strategist.REPLAN_SYSTEM:
+            return {"steps": ["Search templates instead", "Open a template"], "why": "menu dead end"}
+        raise RuntimeError("no LLM in tests")
+    c.llm.complete_json_fast = fake_fast
+    seen: list[str] = []
+
+    async def decide(task, skill, screen, feedback=""):
+        seen.append(strategist.plan_view(task) + "||" + feedback)
+        if len(seen) <= 2:
+            return AgentAction(type=ActionType.TAP, ref=0, thought="add box", plan_step=2)
+        return AgentAction(type=ActionType.DONE, text="ok", thought="done")
+    c._decide = decide
+    task = Task(prompt="card", device_id="desktop-rp", executor="desktop", goal="card",
+                skill="generic", plan=["Open Canva", "Use the Create menu", "Type text"])
+    c.store.create(task)
+    await asyncio.wait_for(c._execute_phase(task), 60)
+    check(task.replans == 1 and task.plan[:2] == ["Open Canva", "Search templates instead"],
+          f"two no-effect actions -> plan rewritten from the current step ({task.plan})")
+    check(any("Search templates instead" in s and "PLAN REVISED" in s for s in seen[2:]),
+          "...and the next decision sees the revised plan")
+
+
 async def no_progress_guard() -> None:
     from app.agent.state import TaskState
     devices = DeviceRegistry()
@@ -294,6 +328,7 @@ async def main() -> None:
     await answer_in_summary()
     await no_progress_guard()
     await history_names_elements_and_outcomes()
+    await replans_after_two_misses()
     await answered_question_reaches_model()
     jwt_leeway()
     print(f"\nACT PASS  ({PASS} checks)")

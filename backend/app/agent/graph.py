@@ -281,11 +281,27 @@ def build_react_graph(controller):
                         task.history[-1] += " -> no visible change"
                     c.store.publish(task.id, "reflect",
                                     f"no effect — retry {react_attempts}/{MAX_REACT_ATTEMPTS}")
+                    if react_attempts == 2:
+                        # Two misses in a row: the approach is wrong, not just the click.
+                        from . import strategist
+                        if await strategist.replan(task, c.llm, screen,
+                                                   "two actions in a row changed nothing"):
+                            updates["feedback"] += ("\nPLAN REVISED for a different approach — "
+                                                    "follow the new [NOW] step.")
                 else:
                     react_attempts = 0  # give up reflecting; loop-guard / step-limit take over
             else:
                 react_attempts = 0      # it worked (or wasn't expected to change the screen)
         updates["react_attempts"] = react_attempts
+        # Two refused actions in a row (allowlist, not a text field, ...): replan.
+        if (len(task.history) >= 2 and all("REFUSED" in h for h in task.history[-2:])
+                and not task.history[-1].endswith("[replanned]")):
+            from . import strategist
+            if await strategist.replan(task, c.llm, screen, "two actions in a row were refused: "
+                                       + task.history[-1][:160]):
+                task.history[-1] += " [replanned]"
+                updates["feedback"] = (updates.get("feedback", "") +
+                                       "\nPLAN REVISED after refusals — follow the new [NOW] step.").strip()
 
         # --- no-progress guard: actions keep running but the SCREEN never changes (live:
         #     ~40 scrolls / blind taps in Canva). Stop guessing and ASK the user how to
@@ -408,7 +424,19 @@ def build_react_graph(controller):
                                           expectation=f"{name} is open"),
                     "opens": opens + 1}
 
-        action = await c._decide(task, skill, screen, feedback=state.get("feedback", ""))
+        from . import strategist
+        from ..config import get_settings
+        # Compaction: fold old actions into a progress summary before the prompt grows.
+        await strategist.compact(task, c.llm, get_settings().history_in_prompt)
+        feedback = state.get("feedback", "")
+        action = await c._decide(task, skill, screen, feedback=feedback)
+        strategist.note_progress(task, action.plan_step)
+        if action.replan and await strategist.replan(
+                task, c.llm, screen, f"the agent found the plan no longer fits: {action.thought[:200]}"):
+            # Decide again against the rewritten plan (the old decision assumed the old one).
+            action = await c._decide(task, skill, screen, feedback=(
+                f"{feedback}\nPLAN REVISED — follow the new [NOW] step.").strip())
+            strategist.note_progress(task, action.plan_step)
         task.log("action", f"{action.type.value}", thought=action.thought)
         return {"action": action}
 
@@ -440,6 +468,7 @@ def build_react_graph(controller):
 
         # ---- terminal / control tools ----
         if action.type == ActionType.DONE:
+            task.reported_done = True
             if task.executor == "api":
                 # Verified only by a real runtime result: at least one successful tool call.
                 verified = any(r.get("ok") for r in task.tool_results)

@@ -36,6 +36,7 @@ from dataclasses import asdict, dataclass, field
 log = logging.getLogger("agent.memory")
 
 APPROVED, PENDING = "approved", "pending"
+PLAYBOOK = "playbook"          # a learned how-to (agent procedure), not a user fact
 MAX_CHARS = 300
 
 
@@ -53,12 +54,12 @@ _LONG_NUMBER = re.compile(r"(?:\d[ -]?){12,19}")              # card / Aadhaar /
 _PAN = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")                    # Indian PAN
 
 
-def reject_reason(content: str) -> str:
+def reject_reason(content: str, max_chars: int = MAX_CHARS) -> str:
     c = (content or "").strip()
     if not c:
         return "empty memory"
-    if len(c) > MAX_CHARS:
-        return f"too long (max {MAX_CHARS} characters)"
+    if len(c) > max_chars:
+        return f"too long (max {max_chars} characters)"
     if _SECRET_WORDS.search(c):
         return "looks like a secret (OTP/PIN/password/key) — never stored"
     if _LONG_NUMBER.search(c):
@@ -347,15 +348,16 @@ class MemoryManager:
 
     # ------------------------------------------------------------------ #
     async def add(self, owner: str, content: str, *, kind: str = "preference",
-                  source: str = "user", approved: bool = True) -> MemoryItem:
+                  source: str = "user", approved: bool = True,
+                  max_chars: int = MAX_CHARS) -> MemoryItem:
         content = re.sub(r"\s+", " ", (content or "")).strip()
-        why = reject_reason(content)
+        why = reject_reason(content, max_chars)
         if why:
             raise MemoryError_(why)
         [vec] = await self.embedder.embed([content])
         # De-duplicate: a near-identical memory for this owner is reused, not repeated.
         for existing in await self._scored(owner, vec, statuses=(APPROVED, PENDING), limit=3):
-            if (existing.score or 0) >= self.embedder.dup_threshold:
+            if (existing.score or 0) >= self.embedder.dup_threshold and existing.kind == kind:
                 if approved and existing.status == PENDING:
                     await self.approve(existing.id, owner)
                     existing.status = APPROVED
@@ -444,17 +446,29 @@ class MemoryManager:
 
     async def relevant(self, owner: str, query: str, k: int | None = None) -> list[MemoryItem]:
         """Approved memories useful for this request (all of them at small scale)."""
-        approved = await self.list(owner, APPROVED)
+        # Learned playbooks are procedures for the agent, not facts about the user: they
+        # are retrieved separately (search_kind) and never mixed into USER MEMORY.
+        approved = [m for m in await self.list(owner, APPROVED) if m.kind != PLAYBOOK]
         if not approved:
             return []
         if len(approved) <= self.include_all_below:
             chosen = approved
         else:
             [vec] = await self.embedder.embed_query([query])
-            chosen = [m for m in await self._scored(owner, vec, limit=k or self.top_k)
-                      if (m.score or 0) >= self.embedder.retrieval_floor]
+            chosen = [m for m in await self._scored(owner, vec, limit=(k or self.top_k) + 10)
+                      if (m.score or 0) >= self.embedder.retrieval_floor
+                      and m.kind != PLAYBOOK][:k or self.top_k]
         await self._mark_used([m.id for m in chosen])
         return chosen
+
+    async def search_kind(self, owner: str, query: str, kind: str, *, limit: int = 2,
+                          statuses=(APPROVED,)) -> list[MemoryItem]:
+        """Best matches of one kind (e.g. learned playbooks) above the retrieval floor."""
+        [vec] = await self.embedder.embed_query([query])
+        hits = [m for m in await self._scored(owner, vec, statuses=statuses, limit=40)
+                if m.kind == kind and (m.score or 0) >= self.embedder.retrieval_floor]
+        await self._mark_used([m.id for m in hits[:limit]])
+        return hits[:limit]
 
     async def forget_matching(self, owner: str, description: str
                               ) -> tuple[list[MemoryItem], list[MemoryItem]]:

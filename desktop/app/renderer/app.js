@@ -220,6 +220,20 @@
     const tag = { COMPLETED: 'Done', WAITING_FOR_USER: 'Result', FAILED: 'Could not finish', CANCELLED: 'Stopped' }[ev.state] || ev.state;
     r.appendChild(el('div', 'tag', tag));
     r.appendChild(el('div', '', ev.text || ''));
+    if (ev.state === 'COMPLETED' || ev.state === 'WAITING_FOR_USER') {
+      // Teaches Zoro: "Worked" keeps the how-to it learned from this task for next time.
+      const fb = el('div', 'row feedback');
+      const done = (msg) => { fb.textContent = ''; fb.appendChild(el('span', 'muted small', msg)); };
+      fb.appendChild(button('Worked', 'ghost', () => {
+        send({ type: 'feedback', task_id: ev.task_id, worked: true });
+        done('Thanks — Zoro will reuse what worked next time.');
+      }));
+      fb.appendChild(button("Didn't work", 'ghost', () => {
+        send({ type: 'feedback', task_id: ev.task_id, worked: false });
+        done("Got it — Zoro won't reuse this approach.");
+      }));
+      r.appendChild(fb);
+    }
     if (!current) newAgentMessage('');
     current.root.appendChild(r);
     if (ev.state === 'WAITING_FOR_USER') taskState = 'COMPLETED';   // answer delivered

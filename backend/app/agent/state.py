@@ -79,6 +79,17 @@ class Task(BaseModel):
     error: str = ""
     cancel_requested: bool = False
     pause_requested: bool = False
+    # Strategist (app/agent/strategist.py): research guide, live plan progress, learning.
+    guide: str = ""                     # how-to for THIS task (learned playbook / research)
+    plan_step: int = 0                  # index of the plan step being worked on
+    replans: int = 0                    # times the remaining plan was rewritten
+    playbook_ids: list[str] = Field(default_factory=list)   # learned playbooks used
+    learned_playbook_id: str = ""       # playbook saved from THIS task (if any)
+    reported_done: bool = False         # the agent itself said `done`
+    user_feedback: Optional[bool] = None   # the user's "Worked / Didn't work"
+    # Compaction: actions before `summarized_upto` are folded into `history_summary`.
+    history_summary: str = ""
+    summarized_upto: int = 0
     # The approval currently awaiting a decision (transaction-bound; see controller).
     pending_approval_id: str = ""
 

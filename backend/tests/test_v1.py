@@ -197,6 +197,11 @@ def test_http():
               "second decision -> 409")
         check(cl.get(f"/v1/tasks/{t.id}/approvals", headers=admin).json()[0]["decision"]
               == "approved", "GET /v1/tasks/{id}/approvals lists records")
+        # "Worked / Didn't work": owner (or admin) only; keeps/discards the learned playbook.
+        check(cl.post(f"/v1/tasks/{t.id}/feedback", json={"worked": True},
+                      headers=dev).status_code == 404, "device can't give feedback on another's task")
+        r = cl.post(f"/v1/tasks/{t.id}/feedback", json={"worked": True}, headers=admin)
+        check(r.status_code == 200 and t.user_feedback is True, "task feedback recorded")
         check(cl.post("/v1/approvals/nope/decision", json={"approved": True},
                       headers=admin).status_code == 404, "unknown approval -> 404")
         check(cl.post(f"/v1/tasks/{t.id}/pause", headers=admin).json()["ok"], "pause endpoint")

@@ -122,12 +122,14 @@ PLAN_SYSTEM = (
 
 
 def build_plan_user(goal: str, facts: dict, playbook: str,
-                    memories: list[str] | None = None) -> str:
+                    memories: list[str] | None = None, guide: str = "") -> str:
     return (
         "MODE: plan\n"
         f"GOAL: {goal}\n"
         f"FACTS: {json.dumps(facts)}\n"
         + _memory_block(memories) +
+        (f"TASK GUIDE (research / learned from past successes — follow it):\n{guide}\n"
+         if guide else "") +
         f"SKILL PLAYBOOK:\n{playbook}\n"
     )
 
@@ -207,6 +209,10 @@ ACTION_SYSTEM = (
     "the generated content (or a short summary of it) in `text`. Do NOT also copy it, open "
     "another editor, format, export or save it unless the user asked, and ignore plan steps "
     "that do that.\n"
+    "- TASK GUIDE (when present) is how-to knowledge researched or learned for this exact "
+    "kind of task: follow it unless the screen clearly shows otherwise. The PLAN marks each "
+    "step [done]/[NOW]/[todo]: work on the [NOW] step and report its number in `plan_step`; "
+    "move on to the next number once a step is achieved.\n"
     "- RECENT ACTIONS is your memory: each line names what you acted on, and '-> no visible "
     "change' / '-> REFUSED' mean it did NOT work. Never repeat an action marked like that "
     "on the same element — pick a different approach. Don't redo a step that already "
@@ -232,7 +238,10 @@ ACTION_SYSTEM = (
     "ask_user|approve|done|fail), `ref` (int|null), `x` (0-1 or null), `y` (0-1 or null), `text` (str|null), "
     "`direction` (up|down|left|right|null), `seconds` (num|null), `options` (array of strings, for "
     "ask_user), `tool` (str|null, for call_tool), `args` (object, for call_tool), `thought` (str), "
-    "`expectation` (str)."
+    "`expectation` (str), `plan_step` (int: the PLAN step number this action works on), "
+    "`replan` (bool: true ONLY if the PLAN no longer fits what you see — wrong screen, "
+    "missing control, a dead end — explain why in `thought`; the platform then rewrites the "
+    "rest of the plan)."
 )
 
 
@@ -303,7 +312,8 @@ def build_action_user(goal: str, facts: dict, plan_summary: str,
                       feedback: str = "", executor: str = "",
                       tools_catalog: str = "",
                       tool_results: list[dict] | None = None,
-                      memories: list[str] | None = None) -> str:
+                      memories: list[str] | None = None, guide: str = "",
+                      progress: str = "") -> str:
     def clip(s: str) -> str:
         s = s or ""
         return s[:max_text] + "…" if len(s) > max_text else s
@@ -326,9 +336,14 @@ def build_action_user(goal: str, facts: dict, plan_summary: str,
          f"is read without scrolling — scroll only to bring something into view to click it)")
     from ..config import get_settings
     n = max(1, get_settings().history_in_prompt)
-    hist = "\n".join(f"  {h}" for h in history[-n:]) or "  (none yet)"
-    if len(history) > n:
-        hist = f"  ({len(history) - n} earlier actions not shown)\n" + hist
+    if progress:
+        # Compacted: `history` holds only the actions since the summary (bounded).
+        hist = (f"  PROGRESS SO FAR (summary of earlier actions): {progress}\n"
+                + ("\n".join(f"  {h}" for h in history[-(n + 8):]) or "  (no newer actions)"))
+    else:
+        hist = "\n".join(f"  {h}" for h in history[-n:]) or "  (none yet)"
+        if len(history) > n:
+            hist = f"  ({len(history) - n} earlier actions not shown)\n" + hist
     reflection = f"{feedback}\n" if feedback else ""
     tools = f"AVAILABLE TOOLS (call with call_tool):\n{tools_catalog}\n" if tools_catalog else ""
     results = ""
@@ -353,6 +368,7 @@ def build_action_user(goal: str, facts: dict, plan_summary: str,
         + f"GOAL: {goal}\n"
         f"KNOWN FACTS: {json.dumps(facts)}\n"
         + _memory_block(memories) +
+        (f"TASK GUIDE:\n{guide}\n" if guide else "") +
         f"PLAN: {plan_summary}\n"
         f"{reflection}"
         f"RECENT ACTIONS:\n{hist}\n"

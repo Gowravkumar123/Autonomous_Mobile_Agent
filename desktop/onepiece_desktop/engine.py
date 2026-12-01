@@ -319,6 +319,13 @@ class Engine:
         elif t == "reset_kill":
             self.safety.reset_kill()
             await self.emit(self.hello())
+        elif t == "feedback":
+            tid = str(m.get("task_id") or self.task_id)
+            if tid:
+                r = await self._api("POST", f"/v1/tasks/{tid}/feedback",
+                                    {"worked": bool(m.get("worked"))})
+                await self.emit({"type": "feedback_ack", "task_id": tid,
+                                 "note": r.get("note", "")})
         elif t == "chrome_profiles":
             await self.emit({"type": "chrome_profiles", "profiles": chrome_profiles(),
                              "current": self.cfg.get("chrome_profile", "")})

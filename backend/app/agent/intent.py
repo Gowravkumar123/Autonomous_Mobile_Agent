@@ -133,7 +133,7 @@ async def make_plan(task: Task, llm: LLMRouter) -> None:
     try:
         data = await llm.complete_json_fast(
             PLAN_SYSTEM, build_plan_user(task.goal, task.facts, skill.playbook,
-                                         task.memory_context),
+                                         task.memory_context, task.guide),
             temperature=0.2, max_tokens=s.plan_max_tokens)
         task.plan = _drop_unrequested(data.get("steps") or [], task.prompt)
         task.approval_boundary = data.get("approval_boundary") or skill.approval_boundary
