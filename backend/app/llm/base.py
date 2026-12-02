@@ -52,7 +52,7 @@ def extract_json(text: str) -> dict:
                         return json.loads(text[start:i + 1])
                     except json.JSONDecodeError:
                         break
-    tagged = _from_tags(text)
+    tagged = _from_tags(text) or _from_backtick_pairs(text)
     if tagged:
         return tagged
     raise LLMError(f"Could not parse JSON from model output: {text[:300]!r}")
@@ -92,4 +92,33 @@ def _from_tags(text: str) -> dict | None:
     for f in ("text", "direction"):
         if found.get(f, "").lower() in ("", "null", "none"):
             found.pop(f, None)
+    return found
+
+
+# ...or as backtick-quoted key/value pairs with no braces (seen: Groq vision model):
+#   `type`: tap`ref`: 3`text`: null`thought`: "The page is still loading…"
+_BT_KEY = re.compile(r"`(\w+)`\s*:\s*")
+
+
+def _from_backtick_pairs(text: str) -> dict | None:
+    marks = list(_BT_KEY.finditer(text))
+    if len(marks) < 2:
+        return None
+    found: dict[str, Any] = {}
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        raw = text[m.end():end].strip().rstrip(",").strip()
+        try:
+            val = json.loads(raw)                 # "quoted", 3, null, true, ["a", "b"]
+        except (json.JSONDecodeError, ValueError):
+            val = raw.strip().strip('"').strip()  # bare word (tap) or a cut-off string
+            if val.lower() in ("", "null", "none"):
+                val = None
+        if val is not None:
+            found[m.group(1).lower()] = val
+    if "type" not in found and "action" in found:
+        found["type"] = found.pop("action")
+    if not isinstance(found.get("type"), str):
+        return None
+    found["type"] = found["type"].strip().lower()
     return found
