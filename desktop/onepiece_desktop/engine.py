@@ -461,17 +461,25 @@ class Engine:
     async def _task_event(self, ev: dict) -> None:
         kind, detail, data = ev.get("kind"), ev.get("detail", ""), ev.get("data") or {}
         if kind == "state":
+            is_result = detail in TERMINAL or (
+                detail == "WAITING_FOR_USER" and bool(data.get("summary")))
+            text = data.get("summary") or data.get("error") or detail.lower()
+            key = (self.task_id, detail, text)
+            if is_result and key == getattr(self, "_last_result", None):
+                # Live: the server re-sent the same result (e.g. after saving a playbook).
+                # Re-announcing "WAITING_FOR_USER" made the app show Stop again.
+                return
             self.task_state = detail
             await self.emit({"type": "task", "task_id": self.task_id, "state": detail})
-            if detail in ("COMPLETED", "FAILED", "CANCELLED") or (
-                    detail == "WAITING_FOR_USER" and data.get("summary")):
-                text = data.get("summary") or data.get("error") or detail.lower()
-                key = (self.task_id, detail, text)
-                if key == getattr(self, "_last_result", None):
-                    return          # live: the same result card was shown twice
+            if is_result:
                 self._last_result = key
                 await self.emit({"type": "result", "task_id": self.task_id, "state": detail,
                                  "text": _clean(text)})
+                if detail == "WAITING_FOR_USER":
+                    # "Done, please confirm": the answer is delivered and nothing runs any
+                    # more. Finished for the app (stop following; Worked/Didn't work still
+                    # reach the server by task id).
+                    self.task_state = "COMPLETED"
         elif kind == "note" and detail:
             await self.emit({"type": "step", "task_id": self.task_id, "kind": "note",
                              "text": detail})

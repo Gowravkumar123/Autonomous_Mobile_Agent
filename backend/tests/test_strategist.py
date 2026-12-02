@@ -55,6 +55,13 @@ class FakeLLM:
                                     "designs look bad."}
             return {"playbook": f"{kind.upper()} workflow — Templates tab, filter {kind}, "
                                 f"size A4 portrait, recolour palette, export none, {kind} done."}
+        if system is strategist.PLAYBOOK_MATCH_SYSTEM:
+            self.calls.append("match")
+            new = user.split("SAVED HOW-TOS:")[0].lower()
+            howtos = user.split("SAVED HOW-TOS:\n")[1].split("\n")
+            # Same app named in both -> applies (a stand-in for the model's judgement).
+            return {"applies": [i + 1 for i, h in enumerate(howtos)
+                                if "canva" in h.lower() and "canva" in new]}
         raise AssertionError("unexpected call")
 
 
@@ -110,6 +117,16 @@ async def research_and_playbooks() -> None:
         await strategist.prepare_guide(t2, llm, mem, "desktop-x")
         check("LEARNED FROM A PAST SUCCESS" in t2.guide and "research" not in llm.calls
               and t2.playbook_ids, "next time the learned playbook is used (no research call)")
+
+        # Live: a similar-sounding playbook for a DIFFERENT kind of task was used. The
+        # model's match check rejects it, and the task researches instead.
+        llm.calls.clear()
+        t4 = task(prompt="open wikipedia in chrome and tell me iceland's population",
+                  goal="greeting card population lookup", app_hint="Chrome")
+        await strategist.prepare_guide(t4, llm, mem, "desktop-x")
+        check("match" in llm.calls and "research" in llm.calls and not t4.playbook_ids
+              and "LEARNED" not in t4.guide,
+              "a similar playbook for a different task/app is rejected -> research")
 
         # Unverified success -> pending until the user says it worked.
         t3 = task(goal="poster in Canva", prompt="make a poster")

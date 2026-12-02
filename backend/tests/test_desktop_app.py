@@ -94,7 +94,28 @@ class FakeApp:
         return pred()
 
 
+async def unit_result_once() -> None:
+    """Live: after a 'done, please confirm' result the server re-sent the same state (when
+    it saved a playbook) and the app showed Stop again, as if the task were running."""
+    eng = Engine(home=Path(tempfile.mkdtemp()))
+    sent: list[dict] = []
+
+    async def emit(ev: dict) -> None:
+        sent.append(ev)
+    eng.emit = emit                                    # type: ignore[assignment]
+    eng.task_id, eng.task_state = "t1", "RUNNING"
+    done = {"kind": "state", "detail": "WAITING_FOR_USER", "data": {"summary": "376,248"}}
+    await eng._task_event(done)
+    await eng._task_event(done)                         # the server's repeat
+    results = [e for e in sent if e["type"] == "result"]
+    states = [e["state"] for e in sent if e["type"] == "task"]
+    check(len(results) == 1 and states == ["WAITING_FOR_USER"],
+          "a repeated 'done, please confirm' isn't re-announced as running")
+    check(eng.task_state == "COMPLETED", "...and the engine treats the answered task as finished")
+
+
 async def main() -> None:
+    await unit_result_once()
     import httpx
     import uvicorn
     import websockets

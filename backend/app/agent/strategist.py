@@ -64,6 +64,16 @@ PLAYBOOK_SYSTEM = (
 )
 
 
+PLAYBOOK_MATCH_SYSTEM = (
+    "Decide which saved how-tos apply to a NEW task. One applies only if it is the SAME kind "
+    "of task in the SAME app or website (e.g. a 'make a greeting card in Canva' how-to fits "
+    "'design a birthday card in Canva'; a 'find the latest Python release on python.org' "
+    "how-to does NOT fit 'find a country's population on Wikipedia', even though both use a "
+    "browser). When unsure, it does not apply. Reply as JSON: `applies` (list of the "
+    "numbers of the how-tos that apply; [] if none)."
+)
+
+
 def _clip(s: str, n: int) -> str:
     s = (s or "").strip()
     return s if len(s) <= n else s[: n - 1] + "…"
@@ -121,6 +131,29 @@ async def research(task: Task, llm) -> str:
     return guide
 
 
+async def _matching_playbooks(task: Task, llm, cands: list) -> list:
+    """Embedding similarity alone is too loose (live: a 'latest Python release' playbook
+    was used for 'Iceland's population on Wikipedia' — both just 'browse in Chrome'), so
+    the model confirms each candidate is the same kind of task in the same app/site."""
+    if not cands:
+        return []
+    listing = "\n".join(f"{i + 1}. {_clip(m.content, 300)}" for i, m in enumerate(cands))
+    user = (f"NEW TASK: {task.prompt}\nGOAL: {task.goal}\nAPP: {task.app_hint or '(any)'}\n"
+            f"SAVED HOW-TOS:\n{listing}")
+    try:
+        data = await llm.complete_json_fast(PLAYBOOK_MATCH_SYSTEM, user, temperature=0.0,
+                                            max_tokens=200)
+        picks = {int(n) for n in (data.get("applies") or []) if str(n).strip().isdigit()}
+    except Exception as e:                       # unsure -> research instead (safe default)
+        log.info("playbook match check failed: %s", e)
+        return []
+    kept = [m for i, m in enumerate(cands) if i + 1 in picks]
+    if len(kept) < len(cands):
+        task.log("note", f"playbook: {len(cands) - len(kept)} similar how-to(s) didn't fit "
+                         "this task — not used")
+    return kept
+
+
 async def prepare_guide(task: Task, llm, memory, owner: str, enabled: bool = True) -> None:
     """Learned playbook if we have one for this kind of task; else research."""
     # Tools-only tasks need no UI how-to. But the hint is only a suggestion: a task the
@@ -135,6 +168,7 @@ async def prepare_guide(task: Task, llm, memory, owner: str, enabled: bool = Tru
             used = await memory.search_kind(owner, f"{task.goal} {task.app_hint}", PLAYBOOK)
         except Exception as e:
             log.info("playbook lookup failed: %s", e)
+        used = await _matching_playbooks(task, llm, used)
     parts: list[str] = []
     if used:
         task.playbook_ids = [m.id for m in used]
