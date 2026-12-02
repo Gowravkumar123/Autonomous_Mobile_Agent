@@ -161,7 +161,10 @@ async def _lookup(task_id: str) -> Task | None:
                 return task
             from .cluster import ORPHAN_GRACE_S
             stale = time.time() - float(snap.get("snap_ts") or 0) > ORPHAN_GRACE_S
-            if remote.state not in TERMINAL and stale and not await cl.task_alive(task_id):
+            # A "done, please confirm" task has no worker left by design: not orphaned.
+            awaiting_ok = remote.reported_done and remote.state == TaskState.WAITING_FOR_USER
+            if (remote.state not in TERMINAL and not awaiting_ok and stale
+                    and not await cl.task_alive(task_id)):
                 # Its worker died mid-task (heartbeat key expired): don't show it running.
                 remote.state = TaskState.FAILED
                 remote.error = remote.error or "the worker running this task went offline"

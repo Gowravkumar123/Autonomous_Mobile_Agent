@@ -78,6 +78,20 @@ async def research_and_playbooks() -> None:
         check("RESEARCH" in t.guide and "Customise this template" in t.guide and
               llm.calls == ["research"], "no playbook yet -> research writes a task guide")
 
+        # "Tools could do it" is only a hint: a desktop run still researches; a real
+        # tools-only task doesn't.
+        llm.calls.clear()
+        ta = task(prompt="what's the latest python release", goal="latest Python release",
+                  app_hint="", executor_hint="api")
+        await strategist.prepare_guide(ta, llm, MemoryManager(), "desktop-y")
+        check(llm.calls == ["research"] and ta.guide, "api hint + desktop run -> still researches")
+        llm.calls.clear()
+        tb = task(prompt="what's the latest python release", goal="latest Python release",
+                  app_hint="", executor_hint="api", executor="", device_id="", owner="u")
+        await strategist.prepare_guide(tb, llm, MemoryManager(), "u")
+        check(llm.calls == [] and not tb.guide, "tools-only task -> no UI research")
+        llm.calls.clear()
+
         # The task worked (verified): learn a playbook, approved.
         t.history = ["tap #3 'Search'", "type 'birthday card' into #3", "tap #9 'Template A'",
                      "tap #12 'Customise this template'", "double-tap #20 'Happy Birthday'",

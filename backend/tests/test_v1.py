@@ -14,6 +14,7 @@ os.environ["DATABASE_URL"] = ""
 os.environ["EMBEDDING_BACKEND"] = "hashing"
 os.environ["GROQ_API_KEY"] = ""
 os.environ["GEMINI_API_KEY"] = ""
+os.environ["RESEARCH_ENABLED"] = "false"   # no live web research: tests stay offline + fast
 
 from app.agent.approvals import action_binding                    # noqa: E402
 from app.agent.controller import AgentController                  # noqa: E402
@@ -202,6 +203,17 @@ def test_http():
                       headers=dev).status_code == 404, "device can't give feedback on another's task")
         r = cl.post(f"/v1/tasks/{t.id}/feedback", json={"worked": True}, headers=admin)
         check(r.status_code == 200 and t.user_feedback is True, "task feedback recorded")
+        # An unverified "done" waiting for the user: their verdict finishes the task.
+        before = (t.state, t.summary, t.reported_done)
+        for worked, want in ((True, TaskState.COMPLETED), (False, TaskState.FAILED)):
+            t.reported_done = True
+            t.state = TaskState.WAITING_FOR_USER
+            t.summary = "[UNVERIFIED] Python 3.15.2"
+            cl.post(f"/v1/tasks/{t.id}/feedback", json={"worked": worked}, headers=admin)
+            check(t.state == want, f"feedback worked={worked} on a done-unconfirmed task -> {want.value}")
+            if worked:
+                check(t.summary == "Python 3.15.2", "'Worked' drops the [UNVERIFIED] tag")
+        t.state, t.summary, t.reported_done = before
         check(cl.post("/v1/approvals/nope/decision", json={"approved": True},
                       headers=admin).status_code == 404, "unknown approval -> 404")
         check(cl.post(f"/v1/tasks/{t.id}/pause", headers=admin).json()["ok"], "pause endpoint")

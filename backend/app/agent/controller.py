@@ -570,6 +570,14 @@ class AgentController:
         from . import strategist
         note = await strategist.apply_feedback(task, self.memory, self._owner(task), worked)
         task.log("note", f"user feedback: {'worked' if worked else 'did not work'} — {note}")
+        # The model said "done" but it was unverified: the user's verdict settles it.
+        if task.reported_done and task.state == TaskState.WAITING_FOR_USER:
+            if worked:
+                task.set_state(TaskState.COMPLETED, "confirmed by the user")
+                if task.summary.startswith("[UNVERIFIED] "):
+                    task.summary = task.summary[len("[UNVERIFIED] "):]
+            else:
+                task.set_state(TaskState.FAILED, "the user said it did not work")
         audit(task.id, "feedback", "worked" if worked else "did_not_work", note=note)
         self._emit(task)
         return note

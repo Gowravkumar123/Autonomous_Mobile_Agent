@@ -123,7 +123,10 @@ async def research(task: Task, llm) -> str:
 
 async def prepare_guide(task: Task, llm, memory, owner: str, enabled: bool = True) -> None:
     """Learned playbook if we have one for this kind of task; else research."""
-    if task.memory_only or task.executor_hint == "api":
+    # Tools-only tasks need no UI how-to. But the hint is only a suggestion: a task the
+    # desktop/phone/browser will run (the app pins the executor) still gets research.
+    ui_run = task.executor in ("desktop", "mobile", "browser")
+    if task.memory_only or (task.executor_hint == "api" and not ui_run):
         return
     used: list = []
     if memory is not None and hasattr(memory, "search_kind"):
