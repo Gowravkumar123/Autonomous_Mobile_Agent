@@ -31,3 +31,6 @@ desktop/app/dist/
 
 # SearXNG secret (server-only)
 deploy/searxng/.env
+
+# Local architecture page (not committed)
+docs/architecture.html
