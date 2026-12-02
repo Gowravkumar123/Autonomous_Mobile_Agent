@@ -714,7 +714,7 @@ class AgentController:
                                  feedback=feedback, executor=task.executor,
                                  tools_catalog=catalog, tool_results=task.tool_results[-5:],
                                  memories=task.memory_context, guide=task.guide,
-                                 progress=task.history_summary)
+                                 progress=task.history_summary, dead_ends=task.dead_ends)
         last_err: Exception | None = None
         # Populated screens: fast gpt-oss text call from the tree (+ grouping). Vision
         # (qwen + a base64 image = many input tokens) is COST-GATED: only fire it on a

@@ -724,7 +724,17 @@ class WindowsDesktop:
                               ("ExpandCollapsePattern", lambda p: p.Expand())):
             p = _pattern(c, pattern)
             if p is not None:
-                call(p)
+                try:
+                    call(p)
+                except Exception as e:
+                    if not meta.get("web"):
+                        raise
+                    # Live (Canva): the real click was impossible (window not in front) and
+                    # Chrome rejected the automated press with a COM error. Say what it is
+                    # — the environment, not a wrong method.
+                    log.info("web press rejected: %s", e)
+                    return {"ok": False, "error": "couldn't click it: the window isn't in front "
+                                                  "(someone may be using the computer)"}
                 return self._settled()
         legacy = _pattern(c, "LegacyIAccessiblePattern")
         if legacy is not None and legacy.DefaultAction:

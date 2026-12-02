@@ -218,6 +218,11 @@ async def replans_after_two_misses() -> None:
             return {"steps": ["Search templates instead", "Open a template"], "why": "menu dead end"}
         raise RuntimeError("no LLM in tests")
     c.llm.complete_json_fast = fake_fast
+    real_web = strategist._web_notes
+
+    async def no_web(q):
+        return ""
+    strategist._web_notes = no_web                     # tests stay offline
     seen: list[str] = []
 
     async def decide(task, skill, screen, feedback=""):
@@ -229,11 +234,78 @@ async def replans_after_two_misses() -> None:
     task = Task(prompt="card", device_id="desktop-rp", executor="desktop", goal="card",
                 skill="generic", plan=["Open Canva", "Use the Create menu", "Type text"])
     c.store.create(task)
-    await asyncio.wait_for(c._execute_phase(task), 60)
+    try:
+        await asyncio.wait_for(c._execute_phase(task), 60)
+    finally:
+        strategist._web_notes = real_web
     check(task.replans == 1 and task.plan[:2] == ["Open Canva", "Search templates instead"],
           f"two no-effect actions -> plan rewritten from the current step ({task.plan})")
     check(any("Search templates instead" in s and "PLAN REVISED" in s for s in seen[2:]),
           "...and the next decision sees the revised plan")
+
+
+class CountingTextBox(TextBoxScreen):
+    def __init__(self):
+        super().__init__()
+        self.acts: list[str] = []
+
+    async def request(self, type_, timeout=60.0, **data):
+        if type_ == "act":
+            self.acts.append((data.get("action") or {}).get("type", ""))
+        return await super().request(type_, timeout, **data)
+
+
+async def dead_end_is_blocked() -> None:
+    """Live (Canva): the same double-tap ran 20 times on different element numbers. After
+    two failures it is a dead end: not run again, the model is told to change METHOD, and
+    repeated attempts trigger a replan with research on the obstacle."""
+    from app.agent import strategist
+    devices = DeviceRegistry()
+    c = AgentController(LLMRouter(Settings(groq_api_key="", gemini_api_key="")),
+                        PolicyEngine(0), devices, TaskStore(), MemoryManager())
+    dev = CountingTextBox()
+    dev.device_id = "desktop-de"
+    devices.add(dev)                                   # type: ignore[arg-type]
+    calls: list[str] = []
+
+    async def fake_fast(system, user, **kw):
+        if system is strategist.QUERY_SYSTEM:
+            calls.append("query")
+            return {"queries": ["canva edit text"]}
+        if system is strategist.REPLAN_SYSTEM:
+            calls.append("replan")
+            return {"steps": ["Select the text, press Enter, then type"], "why": "keyboard"}
+        raise RuntimeError("no LLM in tests")
+    c.llm.complete_json_fast = fake_fast
+    real_web = strategist._web_notes
+    searched: list[str] = []
+
+    async def web(q):
+        searched.append(q)
+        return "Click the text once and press Enter to edit it."
+    strategist._web_notes = web
+    feedbacks: list[str] = []
+
+    async def decide(task, skill, screen, feedback=""):
+        feedbacks.append(feedback)
+        if len(feedbacks) <= 5:                        # stubborn: keeps double-tapping
+            return AgentAction(type=ActionType.DOUBLE_TAP, ref=0, thought="edit it")
+        return AgentAction(type=ActionType.DONE, text="ok", thought="done")
+    c._decide = decide
+    task = Task(prompt="card", device_id="desktop-de", executor="desktop", goal="card",
+                skill="generic", plan=["Open a template", "Edit the heading"])
+    c.store.create(task)
+    try:
+        await asyncio.wait_for(c._execute_phase(task), 60)
+    finally:
+        strategist._web_notes = real_web
+    check(dev.acts.count("double_tap") == 2,
+          f"a dead end runs only twice ({dev.acts.count('double_tap')} double-taps reached the PC)")
+    check(task.dead_ends == ["double-tap 'add a text box'"], f"...recorded ({task.dead_ends})")
+    check(any("BLOCKED" in f and "DIFFERENT METHOD" in f for f in feedbacks),
+          "...and the model is told it was blocked and must change method")
+    check(searched and calls.count("replan") >= 2,
+          f"...stuck -> obstacle research + replans ({calls}, searched {searched})")
 
 
 async def no_progress_guard() -> None:
@@ -329,6 +401,7 @@ async def main() -> None:
     await no_progress_guard()
     await history_names_elements_and_outcomes()
     await replans_after_two_misses()
+    await dead_end_is_blocked()
     await answered_question_reaches_model()
     jwt_leeway()
     print(f"\nACT PASS  ({PASS} checks)")

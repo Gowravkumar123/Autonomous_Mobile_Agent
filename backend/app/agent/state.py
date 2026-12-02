@@ -83,6 +83,7 @@ class Task(BaseModel):
     guide: str = ""                     # how-to for THIS task (learned playbook / research)
     plan_step: int = 0                  # index of the plan step being worked on
     replans: int = 0                    # times the remaining plan was rewritten
+    dead_ends: list[str] = Field(default_factory=list)   # approaches that failed repeatedly
     playbook_ids: list[str] = Field(default_factory=list)   # learned playbooks used
     learned_playbook_id: str = ""       # playbook saved from THIS task (if any)
     reported_done: bool = False         # the agent itself said `done`

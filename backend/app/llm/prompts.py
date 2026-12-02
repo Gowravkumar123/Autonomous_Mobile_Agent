@@ -315,7 +315,7 @@ def build_action_user(goal: str, facts: dict, plan_summary: str,
                       tools_catalog: str = "",
                       tool_results: list[dict] | None = None,
                       memories: list[str] | None = None, guide: str = "",
-                      progress: str = "") -> str:
+                      progress: str = "", dead_ends: list[str] | None = None) -> str:
     def clip(s: str) -> str:
         s = s or ""
         return s[:max_text] + "…" if len(s) > max_text else s
@@ -374,5 +374,8 @@ def build_action_user(goal: str, facts: dict, plan_summary: str,
         f"PLAN: {plan_summary}\n"
         f"{reflection}"
         f"RECENT ACTIONS:\n{hist}\n"
+        + (("DEAD ENDS (these METHODS failed repeatedly — they are blocked; never use them "
+            "again, on any element):\n" + "\n".join(f"  - {d}" for d in dead_ends) + "\n")
+           if dead_ends else "")
         + tools + results + screen_part
     )

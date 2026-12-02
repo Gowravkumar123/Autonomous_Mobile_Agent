@@ -106,6 +106,7 @@ class AgentState(TypedDict, total=False):
     progress_mark: int                    # len(history)+tool results at the last cycle
     stall: int                            # consecutive cycles without any progress
     unchanged: int                        # consecutive actions that changed nothing on screen
+    blocked: int                          # consecutive dead-end actions refused before running
     status: str                           # run | done | failed | waiting | cancelled
 
 
@@ -265,6 +266,12 @@ def build_react_graph(controller):
             changed = _screen_sig(screen) != state.get("last_sig", "")
             must_change = action.type in VALIDATE_TYPES
             if must_change and not changed:
+                # Always record the verdict (live: once the reflection budget was spent the
+                # misses went unmarked, so nothing could tell they were failing).
+                if task.history and "no visible change" not in task.history[-1]:
+                    task.history[-1] += " -> no visible change"
+                from . import strategist
+                strategist.update_dead_ends(task)
                 if react_attempts < MAX_REACT_ATTEMPTS:
                     react_attempts += 1
                     label = c._action_label(action)
@@ -275,15 +282,10 @@ def build_react_graph(controller):
                         f"approach now — a different element/ref, a tap_xy on the control you can see, "
                         f"or another route to the goal. Do NOT repeat the same action.")
                     task.log("note", f"validate: no effect, reflecting ({react_attempts}/{MAX_REACT_ATTEMPTS})")
-                    # Put the verdict IN the history the model reads, so a repeat of the
-                    # same no-op is visibly pointless (live: 6x 'Add a text box').
-                    if task.history and "no visible change" not in task.history[-1]:
-                        task.history[-1] += " -> no visible change"
                     c.store.publish(task.id, "reflect",
                                     f"no effect — retry {react_attempts}/{MAX_REACT_ATTEMPTS}")
                     if react_attempts == 2:
                         # Two misses in a row: the approach is wrong, not just the click.
-                        from . import strategist
                         if await strategist.replan(task, c.llm, screen,
                                                    "two actions in a row changed nothing"):
                             updates["feedback"] += ("\nPLAN REVISED for a different approach — "
@@ -293,6 +295,8 @@ def build_react_graph(controller):
             else:
                 react_attempts = 0      # it worked (or wasn't expected to change the screen)
         updates["react_attempts"] = react_attempts
+        if state.get("pending_validate"):
+            updates["blocked"] = 0              # a real action ran: the block streak is over
         # Two refused actions in a row (allowlist, not a text field, ...): replan.
         if (len(task.history) >= 2 and all("REFUSED" in h for h in task.history[-2:])
                 and not task.history[-1].endswith("[replanned]")):
@@ -539,6 +543,27 @@ def build_react_graph(controller):
                                     "it — do NOT ask about it again. Continue the task now with "
                                     "the next real action (choose any other details yourself)."}
             return {"status": "run", "pending_validate": False, "feedback": ""}
+
+        # ---- dead ends: an approach that already failed twice (on any element number)
+        #      is not run again — the model must change METHOD. Live: 20 double-taps on
+        #      'Happy' (refs 60/122/135/136) in one Canva task. ----
+        from . import strategist
+        label = c._action_label(action, screen)
+        if action.type in VALIDATE_TYPES and strategist.is_dead_end(task, label):
+            blocked = state.get("blocked", 0) + 1
+            task.log("note", f"blocked a dead end ({blocked}): {strategist.approach_key(label)}")
+            msg = (f"BLOCKED: [{strategist.approach_key(label)}] already failed "
+                   f"{strategist.DEAD_END_AFTER}+ times (on other element numbers too) — it was "
+                   "NOT run. Use a DIFFERENT METHOD, not the same action on another element: "
+                   "see DEAD ENDS and the TASK GUIDE. If an earlier action may have worked "
+                   "without a visible change (e.g. something added on a canvas), move on to "
+                   "the next step instead of repeating it.")
+            if blocked >= 2 and await strategist.replan(
+                    task, c.llm, screen, f"kept choosing a dead end: {strategist.approach_key(label)}"):
+                msg += "\nPLAN REVISED with research on this obstacle — follow the new [NOW] step."
+                blocked = 0
+            return {"status": "run", "pending_validate": False, "blocked": blocked,
+                    "next_feedback": msg}
 
         device = await c._await_device(task)
         if device is None:

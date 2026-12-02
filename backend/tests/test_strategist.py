@@ -29,6 +29,8 @@ def check(cond: bool, label: str) -> None:
 class FakeLLM:
     def __init__(self):
         self.calls: list[str] = []
+        self.queries: list[str] = []       # search-query requests (not counted in calls)
+        self.replan_user = ""
 
     async def complete_json_fast(self, system, user, **kw):
         if system is strategist.RESEARCH_SYSTEM:
@@ -36,8 +38,12 @@ class FakeLLM:
             return {"guide": "1. Search 'birthday card' in Canva's search box. 2. Open a "
                              "template, click 'Customise this template'. 3. Double-click the "
                              "heading and type the message.", "app": "Canva"}
+        if system is strategist.QUERY_SYSTEM:
+            self.queries.append(user)
+            return {"queries": ["canva edit text in template", "canva birthday card template"]}
         if system is strategist.REPLAN_SYSTEM:
             self.calls.append("replan")
+            self.replan_user = user
             return {"steps": ["Use Canva's search box for 'birthday card'",
                               "Open the first template",
                               "Click Share and Download the card as PDF"],
@@ -158,6 +164,74 @@ async def research_and_playbooks() -> None:
 
 async def live_plan_and_compaction() -> None:
     llm = FakeLLM()
+    real_web = strategist._web_notes
+
+    async def no_web(q):
+        return ""
+    strategist._web_notes = no_web
+    try:
+        await _live_plan_and_compaction(llm)
+    finally:
+        strategist._web_notes = real_web
+
+
+async def dead_ends_and_obstacle_research() -> None:
+    """Live (Canva): 20 double-taps on 'Happy' with different element numbers, three
+    replans that reworded the same idea, and research only at the start."""
+    k = strategist.approach_key
+    check(k("double-tap #136 'Happy' -> no visible change") == k("double-tap #60 'Happy'")
+          == "double-tap 'happy'", "the approach key ignores element numbers and outcomes")
+    check(k("tap (0.72,0.38)") == k("tap (0.74,0.31) -> no visible change"),
+          "...and nearby coordinate taps count as the same approach")
+    t = task(plan=["Open a template", "Edit the heading"], plan_step=1)
+    t.history = ["double-tap #60 'Happy' -> no visible change",
+                 "double-tap #68 'Happy' -> REFUSED: couldn't double-click it safely (not "
+                 "visible, or the window isn't in front) -> no visible change",
+                 "tap #42 'Add a text box'",
+                 "double-tap #136 'Happy' -> no visible change"]
+    new = strategist.update_dead_ends(t)
+    check(new == ["double-tap 'happy'"] and strategist.is_dead_end(t, "double-tap #999 'Happy'"),
+          "2 failures of the same approach (different refs) = a dead end")
+    t2 = task(history=["tap #1 'Go' -> REFUSED: couldn't click it: the window isn't in front"] * 3)
+    check(strategist.update_dead_ends(t2) == [],
+          "'window isn't in front' (user busy on the PC) is not a failed method")
+
+    seen: list[str] = []
+    real_web = strategist._web_notes
+
+    async def web(q):
+        seen.append(q)
+        return "To edit text in a Canva template: click the text once, then press Enter "                "(or use the Text panel)."
+    strategist._web_notes = web
+    try:
+        llm = FakeLLM()
+        screen = ScreenObservation(app_package="chrome.exe", activity="Canva editor",
+                                   elements=[UiElement(ref=0, role="Group", text="Happy")])
+        ok = await strategist.replan(t, llm, screen, "two actions changed nothing")
+        check(ok and seen == ["canva edit text in template", "canva birthday card template"],
+              "stuck -> searches the web for THIS obstacle with short generic queries")
+        check("STUCK ON STEP: Edit the heading" in llm.queries[0]
+              and "double-tap 'happy'" in llm.queries[0] and "shivani" not in llm.queries[0].lower(),
+              "...the query writer is told the stuck step and what failed")
+        u = llm.replan_user
+        check("DEAD ENDS" in u and "double-tap 'happy'" in u and "press Enter" in u,
+              "the replan sees the dead ends AND the obstacle research")
+        check("AFTER GETTING STUCK" in t.guide, "the new method is added to the task guide")
+        from app.llm.prompts import build_action_user
+        p = build_action_user(t.goal, {}, strategist.plan_view(t), t.history, screen,
+                              executor="desktop", dead_ends=t.dead_ends)
+        check("DEAD ENDS" in p and "double-tap 'happy'" in p, "every step's prompt lists dead ends")
+
+        seen.clear(); llm2 = FakeLLM()
+        await strategist.research(task(prompt="create a card in canva saying happy birthday shivani",
+                                       goal="Greeting card saying Happy Birthday Shivani"), llm2)
+        check(seen == ["canva edit text in template", "canva birthday card template"]
+              and llm2.calls == ["research"], "up-front research also uses written search queries")
+    finally:
+        strategist._web_notes = real_web
+
+
+async def _live_plan_and_compaction(llm) -> None:
     t = task(plan=["Open Canva", "Create a design", "Pick a card size", "Type the text"])
     strategist.note_progress(t, 2)
     view = strategist.plan_view(t)
@@ -191,6 +265,7 @@ async def live_plan_and_compaction() -> None:
 async def main() -> None:
     await research_and_playbooks()
     await live_plan_and_compaction()
+    await dead_ends_and_obstacle_research()
     print(f"\nSTRATEGIST PASS  ({PASS} checks)")
 
 
