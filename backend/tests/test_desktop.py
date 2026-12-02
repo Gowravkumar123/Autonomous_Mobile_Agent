@@ -466,10 +466,32 @@ def unit_closed_window() -> None:
         uia.exe_of_pid, uia.user32.IsWindow = real
 
 
+def unit_covered_page() -> None:
+    """Live (Canva): Chrome sat behind VS Code, so Chrome treated it as hidden and the page
+    never rendered. A blank-looking real page is uncovered WITHOUT activation, then re-read."""
+    import onepiece_desktop.uia as uia
+    check(uia._real_page("https://www.canva.com/") and not uia._real_page("about:blank")
+          and not uia._real_page("chrome://newtab/") and not uia._real_page(""),
+          "only loaded web pages count (a blank/new tab is legitimately empty)")
+    calls: list = []
+    real = (uia._covered, uia.user32.SetWindowPos, uia.user32.IsIconic)
+    uia.user32.IsIconic = lambda h: False
+    uia.user32.SetWindowPos = lambda h, after, x, y, cx, cy, flags: calls.append(flags) or 1
+    try:
+        uia._covered = lambda h: False
+        check(uia._uncover(7) is False and not calls, "a window already in view is left alone")
+        uia._covered = lambda h: True
+        check(uia._uncover(7) is True and calls and calls[0] & uia.SWP_NOACTIVATE,
+              "a covered page window is raised WITHOUT taking focus (SWP_NOACTIVATE)")
+    finally:
+        uia._covered, uia.user32.SetWindowPos, uia.user32.IsIconic = real
+
+
 async def main() -> None:
     unit_safety()
     unit_open_app()
     unit_closed_window()
+    unit_covered_page()
     await unit_adapter()
     await e2e()
     print(f"\nDESKTOP PASS  ({PASS} checks)")

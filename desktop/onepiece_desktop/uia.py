@@ -32,6 +32,68 @@ log = logging.getLogger("onepiece.desktop")
 # PRIVATE DLL instances: argtypes/restype set below must not leak into other libraries
 # (uiautomation shares ctypes.windll.user32 — a global GetAncestor prototype broke it).
 user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+SW_SHOWNOACTIVATE = 4
+SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x0001, 0x0002, 0x0010
+
+
+def _real_page(url: str) -> bool:
+    """A loaded web page (not a blank/new tab, which is legitimately empty)."""
+    u = (url or "").strip().lower()
+    return bool(u) and not u.startswith(("about:", "chrome://", "edge://", "chrome-search:"))
+
+
+def _topmost(h: int) -> bool:
+    """Always-on-top windows (taskbar, overlays): nothing can go above them anyway."""
+    return bool(user32.GetWindowLongW(h, -20) & 0x8)        # GWL_EXSTYLE & WS_EX_TOPMOST
+
+
+def _cloaked(h: int) -> bool:
+    """'Visible' but not drawn (suspended UWP apps, other virtual desktops)."""
+    try:
+        v = ctypes.c_int(0)
+        ctypes.windll.dwmapi.DwmGetWindowAttribute(h, 14, ctypes.byref(v), 4)  # DWMWA_CLOAKED
+        return bool(v.value)
+    except Exception:
+        return False
+
+
+def _covered(hwnd: int) -> bool:
+    """Is any visible window above `hwnd` overlapping it (or is it minimized)?"""
+    if user32.IsIconic(hwnd):
+        return True
+    r = wt.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(r)):
+        return False
+    h = user32.GetWindow(hwnd, 3)                   # GW_HWNDPREV: next window ABOVE
+    seen = 0
+    while h and seen < 200:
+        seen += 1
+        if (user32.IsWindowVisible(h) and not user32.IsIconic(h) and not _topmost(h)
+                and not _cloaked(h)):
+            o = wt.RECT()
+            if user32.GetWindowRect(h, ctypes.byref(o)):
+                w = min(r.right, o.right) - max(r.left, o.left)
+                ht = min(r.bottom, o.bottom) - max(r.top, o.top)
+                if w > 50 and ht > 50:
+                    return True
+        h = user32.GetWindow(h, 3)
+    return False
+
+
+def _uncover(hwnd: int) -> bool:
+    """Bring a covered window to the top WITHOUT activating it (keyboard focus stays with
+    the user). Chrome stops rendering fully covered windows. True if it was covered."""
+    if not hwnd or not _covered(hwnd):
+        return False
+    try:
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+        user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+    except Exception as e:                           # never break observe over this
+        log.info("uncover failed: %s", e)
+        return False
+    return True
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
@@ -325,6 +387,13 @@ class WindowsDesktop:
         activity = title[:240]
         if exe in BROWSERS:
             url = self._walk_browser(win, elements)
+            if len(elements) <= 8 and _real_page(url) and _uncover(win.NativeWindowHandle):
+                # Live (Canva): the Chrome window sat behind VS Code; Chrome treats a fully
+                # covered window as hidden and Canva didn't render — the agent waited on a
+                # "blank" page and gave up. Brought up (without focus): read it again.
+                time.sleep(1.5)
+                self._refs, self._meta, elements = {}, {}, []
+                url = self._walk_browser(win, elements)
             if url:
                 activity = f"{title[:160]} | {url[:200]}"
         else:
