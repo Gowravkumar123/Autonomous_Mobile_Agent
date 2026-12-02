@@ -308,6 +308,29 @@ async def dead_end_is_blocked() -> None:
           f"...stuck -> obstacle research + replans ({calls}, searched {searched})")
 
 
+def own_items_and_untyped_text() -> None:
+    """Live (Canva): a search listed the user's OLD designs next to templates; the agent
+    opened an old 'Happy Birthday Shivani' design, typed nothing, and reported success."""
+    from app.agent.graph import _untyped_quotes, _users_own_item
+    from app.mobile.schema import ScreenObservation, UiElement
+    screen = ScreenObservation(app_package="chrome.exe", activity="Search birthday cards", elements=[
+        UiElement(ref=0, role="Hyperlink", text="Blue Gold Elegant Floral Birthday Greeting Card"),
+        UiElement(ref=1, role="Button", text="Rename item, Blue Gold Elegant Floral Birthday Greeting Card"),
+        UiElement(ref=2, role="Hyperlink", text="Pink Floral Birthday Card")])
+    tap = lambda r: AgentAction(type=ActionType.TAP, ref=r, thought="open")
+    check(_users_own_item(tap(0), screen).startswith("Blue Gold"),
+          "an item with a 'Rename item' control is recognised as the user's own design")
+    check(_users_own_item(tap(2), screen) == "", "...a template (no rename control) is not")
+    t = Task(prompt="card saying happy birthday shivani",
+             goal='Create a greeting card in Canva saying "Happy Birthday Shivani"')
+    t.history = ["tap #55 'Blue Gold Elegant Floral Birthday Greeting Card'",
+                 "double-tap #69 'Happy Birthday Shivani'"]
+    check(_untyped_quotes(t) == ["Happy Birthday Shivani"],
+          "requested text that was never typed is detected (only seen on screen)")
+    t.history.append("type 'Happy Birthday Shivani' into #None")
+    check(_untyped_quotes(t) == [], "...and not once it was typed")
+
+
 async def no_progress_guard() -> None:
     from app.agent.state import TaskState
     devices = DeviceRegistry()
@@ -396,6 +419,7 @@ def plan_drops_unrequested_steps() -> None:
 
 async def main() -> None:
     plan_drops_unrequested_steps()
+    own_items_and_untyped_text()
     await scroll_fallback()
     await answer_in_summary()
     await no_progress_guard()

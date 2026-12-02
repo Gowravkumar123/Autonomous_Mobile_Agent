@@ -70,6 +70,32 @@ _GO = re.compile(r"^(yes|yeah|ok|okay|sure|save|confirm|proceed|go ahead|continu
 _NO_GO = re.compile(r"^(no|nope|cancel|don'?t|do not|skip|abort|stop|not now|never mind)\b", re.I)
 
 
+def _users_own_item(action: AgentAction, screen: Optional[ScreenObservation]) -> str:
+    """Name of the USER'S OWN file/design the action would open, else "". Live (Canva):
+    a home-page search listed the user's earlier designs next to templates; the agent
+    opened an old 'Happy Birthday Shivani' design and reported it as new work. The user's
+    own items carry a rename control ('Rename item, <name>'); templates don't."""
+    if screen is None or action.ref is None or action.type not in (
+            ActionType.TAP, ActionType.DOUBLE_TAP):
+        return ""
+    target = next((e for e in screen.elements if e.ref == action.ref), None)
+    name = ((target.text or target.desc) if target is not None else "").strip().lower()
+    if len(name) < 3:
+        return ""
+    for e in screen.elements:
+        t = (e.text or e.desc or "").strip().lower()
+        if t.startswith("rename") and t.split(",", 1)[-1].strip() == name:
+            return (target.text or target.desc).strip()
+    return ""
+
+
+def _untyped_quotes(task: Task) -> list[str]:
+    """Text the user asked for in quotes that the agent never typed itself."""
+    quoted = re.findall(r"[\"“]([^\"”]{3,80})[\"”]", f"{task.goal} {task.prompt}")
+    typed = " ".join(h.lower() for h in task.history if h.startswith("type "))
+    return [q for q in dict.fromkeys(quoted) if q.lower() not in typed]
+
+
 def _is_go_no_go(action: AgentAction) -> bool:
     """A two-option 'proceed or not?' question (e.g. 'Save note' / 'Cancel')."""
     opts = [o.strip() for o in (action.options or []) if o and o.strip()]
@@ -472,6 +498,18 @@ def build_react_graph(controller):
 
         # ---- terminal / control tools ----
         if action.type == ActionType.DONE:
+            missing = _untyped_quotes(task) if task.executor != "api" else []
+            challenged = any(e.kind == "note" and e.detail.startswith("challenged done")
+                             for e in task.events)
+            if missing and not challenged:
+                # Live: "heading updated to 'Happy Birthday Shivani'" — nothing was typed;
+                # the text was in an OLD design the agent had opened. Challenge once.
+                task.log("note", f"challenged done: never typed {missing[0]!r}")
+                return {"status": "run", "pending_validate": False, "next_feedback": (
+                    f"NOT DONE YET: you never typed {missing[0]!r} yourself in this task. If "
+                    "that text is already on screen, it may belong to an EXISTING design/file "
+                    "of the user — not new work. Make sure it is in the item YOU created in "
+                    "this task (type it there), then report done.")}
             task.reported_done = True
             if task.executor == "api":
                 # Verified only by a real runtime result: at least one successful tool call.
@@ -547,6 +585,15 @@ def build_react_graph(controller):
         # ---- dead ends: an approach that already failed twice (on any element number)
         #      is not run again — the model must change METHOD. Live: 20 double-taps on
         #      'Happy' (refs 60/122/135/136) in one Canva task. ----
+        own = _users_own_item(action, screen)
+        if own:
+            task.log("note", f"refused to open the user's own item: {own[:60]!r}")
+            return {"status": "run", "pending_validate": False, "next_feedback": (
+                f"REFUSED: '{own[:60]}' is one of the USER'S OWN existing designs/files (it has "
+                "a Rename control) — opening it would change their work, and it is not new "
+                "work. Use a TEMPLATE instead (e.g. the Templates tab / template results, "
+                "which have no Rename control).")}
+
         from . import strategist
         label = c._action_label(action, screen)
         if action.type in VALIDATE_TYPES and strategist.is_dead_end(task, label):
