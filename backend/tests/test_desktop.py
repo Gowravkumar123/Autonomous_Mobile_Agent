@@ -487,7 +487,29 @@ def unit_covered_page() -> None:
         uia._covered, uia.user32.SetWindowPos, uia.user32.IsIconic = real
 
 
+def unit_xy_click_guard() -> None:
+    """Live: tap_xy clicked without checking the window came forward — the click could land
+    in the user's own window. Coordinate (double-)clicks now refuse unless it's in front."""
+    import onepiece_desktop.uia as uia
+
+    class Rect:
+        left, top = 0, 0
+        def width(self): return 100
+        def height(self): return 100
+
+    class W:
+        NativeWindowHandle = 0
+        BoundingRectangle = Rect()
+    d = uia.WindowsDesktop.__new__(uia.WindowsDesktop)
+    d._in_front = lambda win, x, y: False
+    r = d._xy_click(W(), 0.5, 0.5, double=True)
+    check(r["ok"] is False and "isn't in front" in r["error"],
+          "a coordinate double-click is refused when the window isn't in front")
+    check(d._xy_click(W(), 1.5, 0.5)["ok"] is False, "...and off-window coordinates are refused")
+
+
 async def main() -> None:
+    unit_xy_click_guard()
     unit_safety()
     unit_open_app()
     unit_closed_window()

@@ -693,15 +693,10 @@ class WindowsDesktop:
                                               "button instead"}
             if t in ("scroll", "swipe"):
                 return self._scroll(c, a.get("direction") or "down")
-            if t == "tap_xy" and a.get("x") is not None:
+            if t in ("tap_xy", "double_tap") and a.get("x") is not None and a.get("y") is not None:
                 if self.input_mode != "mouse":
-                    return {"ok": False, "error": "tap_xy needs input_mode=mouse; tap by ref"}
-                r = win.BoundingRectangle
-                win.SetActive()
-                import uiautomation as auto
-                auto.Click(int(r.left + float(a["x"]) * r.width()),
-                           int(r.top + float(a["y"]) * r.height()))
-                return self._settled()
+                    return {"ok": False, "error": f"{t} at a point needs input_mode=mouse; tap by ref"}
+                return self._xy_click(win, float(a["x"]), float(a["y"]), double=t == "double_tap")
             return {"ok": False, "error": f"unsupported on desktop: {t} (tap controls by ref)"}
         except Exception as e:
             return {"ok": False, "error": f"{t} failed: {str(e)[:160]}"}
@@ -710,14 +705,57 @@ class WindowsDesktop:
         time.sleep(0.3)
         return {"ok": True}
 
+    def _in_front(self, win, cx: int, cy: int) -> bool:
+        """Bring `win` forward; True only if it IS in front and is the window under the
+        point — a real click must never land on another (the user's) window."""
+        hwnd = win.NativeWindowHandle
+        if user32.GetForegroundWindow() != hwnd:
+            try:
+                win.SetActive()
+            except Exception as e:
+                log.info("SetActive failed: %s", e)
+            time.sleep(0.3)
+        under = user32.GetAncestor(ctypes.c_void_p(user32.WindowFromPoint(wt.POINT(cx, cy))), 2)
+        return user32.GetForegroundWindow() == hwnd and under == hwnd
+
+    def _xy_click(self, win, x: float, y: float, double: bool = False) -> dict:
+        """Click at window fractions (x, y). Live: the old tap_xy clicked without checking the
+        window had come forward, so a click could land in whatever the user was using."""
+        import uiautomation as auto
+        r = win.BoundingRectangle
+        if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+            return {"ok": False, "error": "x and y must be fractions of the window (0-1)"}
+        cx, cy = int(r.left + x * r.width()), int(r.top + y * r.height())
+        if not self._in_front(win, cx, cy):
+            return {"ok": False, "error": "couldn't click there: the window isn't in front "
+                                          "(someone may be using the computer)"}
+        auto.SetCursorPos(cx, cy)
+        time.sleep(0.15)
+        if double:
+            auto.Click(cx, cy, waitTime=0.05)
+            auto.Click(cx, cy, waitTime=0.3)
+        else:
+            auto.Click(cx, cy, waitTime=0.25)
+        return self._settled()
+
     def _tap(self, c, meta: dict) -> dict:
         log.debug("tap: web=%s mode=%s", meta.get("web"), self.input_mode)
         if meta.get("web") and self.input_mode == "mouse":
             # Web apps (live: Canva) ignore UIA's Invoke / default action — they only react
             # to real pointer events. Scroll the element into view, then a real click.
-            r = self._web_click(c)
-            if r is not None:
-                return r
+            # Live (Canva 'Customise this template'): the first real click couldn't happen
+            # and the automated-press fallback failed with a COM error. Retry the real
+            # click once after a moment (the window/page may still be settling).
+            for attempt in range(2):
+                try:
+                    r = self._web_click(c)
+                except Exception as e:
+                    log.info("web click error: %s", e)
+                    r = None
+                if r is not None:
+                    return r
+                if attempt == 0:
+                    time.sleep(0.6)
         for pattern, call in (("InvokePattern", lambda p: p.Invoke()),
                               ("TogglePattern", lambda p: p.Toggle()),
                               ("SelectionItemPattern", lambda p: p.Select()),
