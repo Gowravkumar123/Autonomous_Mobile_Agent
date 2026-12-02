@@ -1,0 +1,31 @@
+# Self-hosted SearXNG for Zoro's web search (research + the web.search tool).
+# DuckDuckGo blocks the server's data-centre IP, so the backend asks this instance first.
+#
+#   cd deploy/searxng
+#   echo "SEARXNG_SECRET=$(openssl rand -hex 32)" > .env      # server-only, gitignored
+#   docker compose up -d
+#
+# It listens on 127.0.0.1 ONLY: the backend on this server can reach it, the internet can't.
+services:
+  searxng:
+    image: docker.io/searxng/searxng:latest
+    container_name: searxng
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8888:8080"
+    volumes:
+      - ./config:/etc/searxng:rw
+    environment:
+      - SEARXNG_BASE_URL=http://127.0.0.1:8888/
+      - SEARXNG_SECRET=${SEARXNG_SECRET:?set SEARXNG_SECRET in deploy/searxng/.env}
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "1"

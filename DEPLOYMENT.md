@@ -108,6 +108,34 @@ Audit logs are written to `backend/audit_logs/*.jsonl` (git-ignored).
 
 ---
 
+## Web search: self-hosted SearXNG
+
+DuckDuckGo blocks this server's data-centre IP, so Zoro's research step and `web.search`
+tool ask a self-hosted [SearXNG](https://docs.searxng.org/) first (then DuckDuckGo, then
+Wikipedia). It runs in Docker and listens on `127.0.0.1:8888` only — not reachable from
+the internet.
+
+```bash
+# once: Docker + compose plugin (Ubuntu/Debian)
+sudo apt-get install -y docker.io docker-compose-v2
+
+# from the repo root on the server
+cd deploy/searxng
+echo "SEARXNG_SECRET=$(openssl rand -hex 32)" > .env     # server-only, git-ignored
+docker compose up -d
+curl -s 'http://127.0.0.1:8888/search?q=canva+edit+text&format=json' | head -c 400; echo
+
+# point the backend at it, then restart
+echo 'SEARXNG_URL=http://127.0.0.1:8888' >> ../../backend/.env
+cd ../../backend && pm2 restart agent-backend
+```
+
+The `curl` should print JSON with a `"results"` list. If it's empty, look at
+`"unresponsive_engines"`: some engines rate-limit data-centre IPs; the backend then falls
+back automatically. Update SearXNG with `docker compose pull && docker compose up -d`.
+
+---
+
 ## Before real/production use — hardening (not yet implemented)
 
 The backend currently has **no authentication** and **CORS is open (`*`)**. On a

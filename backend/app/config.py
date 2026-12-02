@@ -98,6 +98,9 @@ class Settings(BaseSettings):
     browser_allowed_domains: str = ""
     browser_search_url: str = "https://duckduckgo.com/html/?q={q}"
     tools_user_agent: str = ""           # override the web tools' User-Agent (add a contact)
+    # Self-hosted SearXNG (deploy/searxng): e.g. http://127.0.0.1:8888. Empty = DuckDuckGo
+    # (blocked from data-centre IPs) -> Wikipedia only.
+    searxng_url: str = ""
     browser_max_sessions: int = 2      # concurrent browser tasks (resource limit)
 
     # Tools (built-in + MCP servers). The MCP config file is gitignored (it may reference

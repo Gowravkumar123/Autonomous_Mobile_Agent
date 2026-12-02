@@ -91,7 +91,19 @@ async def _web_notes(query: str) -> str:
         return ""
     if not r.ok or (r.text or "").startswith("(web search unavailable"):
         return ""
-    return _clip(r.text, 2500)
+    notes = _clip(r.text, 2000)
+    # Read the best result too: snippets rarely hold the actual steps. fetch_text refuses
+    # private/internal addresses (SSRF guard) and caps the size.
+    from ..tools.builtins import fetch_text
+    for hit in (r.structured or [])[:2]:
+        try:
+            url, title, text = await asyncio.wait_for(fetch_text(hit["url"], max_chars=3000), 12)
+        except Exception:
+            continue
+        if len((text or "").strip()) > 300:
+            notes += f"\n\nPAGE: {title or url}\n{_clip(text, 3000)}"
+            break
+    return notes
 
 
 async def research(task: Task, llm) -> str:

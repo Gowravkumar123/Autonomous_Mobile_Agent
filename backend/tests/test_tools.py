@@ -368,6 +368,38 @@ async def web_search_fallback() -> None:
         lambda req: httpx.Response(403)))
     check(not r.ok and "no results" in r.error, "web.search: both down -> clear error, no raise")
 
+    # Self-hosted SearXNG (SEARXNG_URL) is the primary source when configured.
+    asked = []
+
+    def sx(request):
+        asked.append(request.url.host)
+        if request.url.host == "127.0.0.1" and request.url.path == "/search":
+            check(request.url.params.get("format") == "json", "searxng: asks for JSON")
+            return httpx.Response(200, json={"results": [
+                {"title": "Edit text in Canva", "url": "https://www.canva.com/help/edit-text/",
+                 "content": "Double-click the text box to edit it."},
+                {"title": "bad", "url": "javascript:alert(1)", "content": "x"}]})
+        raise AssertionError("DDG/Wikipedia must not run when SearXNG has results")
+    r = await bt.web_search({"query": "canva edit text"}, transport=httpx.MockTransport(sx),
+                            searxng_url="http://127.0.0.1:8888")
+    check(r.ok and "Double-click the text box" in r.text and len(r.structured) == 1
+          and asked == ["127.0.0.1"], "web.search: SearXNG first; non-http results dropped")
+
+    def sx_empty(request):
+        if request.url.host == "127.0.0.1":
+            return httpx.Response(200, json={"results": [], "unresponsive_engines": [["google", "CAPTCHA"]]})
+        if "duckduckgo" in request.url.host:
+            return httpx.Response(200, text='<a class="result__a" href="https://example.org/y">Y</a>'
+                                            '<a class="result__snippet">from ddg</a>')
+        return httpx.Response(404)
+    r = await bt.web_search({"query": "x"}, transport=httpx.MockTransport(sx_empty),
+                            searxng_url="http://127.0.0.1:8888")
+    check(r.ok and "from ddg" in r.text, "web.search: SearXNG empty (engines blocked) -> DDG")
+    r = await bt.web_search({"query": "x"}, transport=httpx.MockTransport(
+        lambda req: httpx.Response(502) if req.url.host == "127.0.0.1" else httpx.Response(403)),
+        searxng_url="http://127.0.0.1:8888")
+    check(not r.ok and "no results" in r.error, "web.search: SearXNG down too -> clear error")
+
 async def main():
     await web_search_fallback()
     port = free_port()

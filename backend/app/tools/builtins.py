@@ -147,16 +147,47 @@ async def _wikipedia(client: httpx.AsyncClient, api: str, query: str, n: int) ->
              "snippet": _clean(h.get("snippet", ""))} for h in hits[:n]]
 
 
+async def _searxng(client: httpx.AsyncClient, base: str, query: str, n: int) -> list[dict]:
+    """Self-hosted SearXNG (JSON API) — the server's own meta-search. Its engines can
+    still be rate-limited from a data-centre IP, so an empty answer falls through."""
+    try:
+        r = await client.get(base.rstrip("/") + "/search",
+                             params={"q": query, "format": "json", "safesearch": 1,
+                                     "language": "en"})
+        data = r.json() if r.status_code == 200 else {}
+    except (httpx.HTTPError, ValueError):
+        return []
+    out = []
+    for x in data.get("results") or []:
+        url = str(x.get("url") or "")
+        if not url.startswith(("http://", "https://")):
+            continue
+        out.append({"title": _clean(str(x.get("title") or ""))[:200], "url": url,
+                    "snippet": _clean(str(x.get("content") or ""))[:400]})
+        if len(out) >= n:
+            break
+    return out
+
+
 async def web_search(args: dict, *, search_url: str = "https://html.duckduckgo.com/html/",
-                     wiki_api: str = WIKI_API, transport=None) -> ToolResult:
-    """DuckDuckGo first; if it returns nothing (it blocks many data-centre IPs — every
-    search failed on the Hetzner server), fall back to Wikipedia search."""
+                     wiki_api: str = WIKI_API, transport=None,
+                     searxng_url: str | None = None) -> ToolResult:
+    """SearXNG (if configured: SEARXNG_URL) first, then DuckDuckGo, then Wikipedia.
+    DuckDuckGo alone blocks many data-centre IPs — every search failed on the Hetzner
+    server — so the self-hosted SearXNG is the primary source there."""
     t0 = time.monotonic()
     query = str(args["query"]).strip()
     n = max(1, min(int(args.get("max_results") or 5), 10))
+    if searxng_url is None:
+        from ..config import get_settings
+        searxng_url = get_settings().searxng_url
     async with httpx.AsyncClient(timeout=15, headers={"User-Agent": UA},
                                  transport=transport) as client:
-        results, source = await _ddg(client, search_url, query, n), "web"
+        results, source = [], "web"
+        if searxng_url:
+            results = await _searxng(client, searxng_url, query, n)
+        if not results:
+            results = await _ddg(client, search_url, query, n)
         if not results:
             results, source = await _wikipedia(client, wiki_api, query, n), "wikipedia"
     if not results:

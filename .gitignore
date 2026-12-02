@@ -28,3 +28,6 @@ backend/models/
 # Zoro desktop app (Electron)
 desktop/app/node_modules/
 desktop/app/dist/
+
+# SearXNG secret (server-only)
+deploy/searxng/.env

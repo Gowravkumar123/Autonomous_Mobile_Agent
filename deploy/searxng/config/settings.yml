@@ -1,0 +1,20 @@
+# SearXNG settings for Zoro. Everything not set here uses SearXNG's defaults.
+# The secret key comes from SEARXNG_SECRET (deploy/searxng/.env), never from this file.
+use_default_settings: true
+
+general:
+  instance_name: "onepiece-search"
+
+server:
+  # Only the backend on this machine calls it (bound to 127.0.0.1 in docker-compose),
+  # so the public-instance bot limiter is off.
+  limiter: false
+  public_instance: false
+  image_proxy: false
+
+search:
+  safe_search: 1
+  # The backend reads results as JSON (GET /search?q=...&format=json).
+  formats:
+    - html
+    - json
