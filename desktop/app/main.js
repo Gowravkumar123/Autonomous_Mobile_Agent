@@ -3,11 +3,22 @@
 // the engine's local port + one-time secret, and owns the tray / notifications.
 'use strict';
 const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, globalShortcut,
-        nativeImage, shell } = require('electron');
+        nativeImage, shell, protocol, session, net } = require('electron');
 const { spawn } = require('child_process');
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
+const https = require('https');
+
+// Voice: the offline wake-word model (Vosk, small English) is downloaded once, verified by
+// SHA-256, and served to the window on a private scheme. Nothing else is fetched.
+const VOICE_MODEL = {
+  url: 'https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-en-us-0.15.tar.gz',
+  sha256: 'f0b24bb92a48ca575b6a96500d6b543f0f079c573dfe85bbe16001fc0404e1d8',
+  file: 'vosk-model-small-en-us-0.15.tar.gz',
+};
+protocol.registerSchemesAsPrivileged([{ scheme: 'zoro-wake',
+  privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 
 const ASSETS = path.join(__dirname, 'assets');
 const TOKEN = crypto.randomBytes(24).toString('base64url');   // per launch, never stored
@@ -119,16 +130,114 @@ function notify(title, body) {
   n.show();
 }
 
-function createTray() {
-  tray = new Tray(nativeImage.createFromPath(path.join(ASSETS, 'tray.png')));
-  tray.setToolTip('Zoro');
+// ---------------------------------------------------------------------------- voice
+const prefsFile = () => path.join(app.getPath('userData'), 'voice.json');
+function voicePrefs() {
+  try { return { wake: false, ...JSON.parse(fs.readFileSync(prefsFile(), 'utf8')) }; }
+  catch { return { wake: false }; }
+}
+function setVoicePrefs(p) {
+  const next = { ...voicePrefs(), ...p };
+  fs.writeFileSync(prefsFile(), JSON.stringify(next));
+  buildTrayMenu();
+  return next;
+}
+const modelPath = () => path.join(app.getPath('userData'), 'models', VOICE_MODEL.file);
+
+function sha256(file) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    fs.createReadStream(file).on('data', (d) => h.update(d)).on('end', () => resolve(h.digest('hex')))
+      .on('error', reject);
+  });
+}
+
+function download(url, dest, onProgress, hops = 0) {
+  return new Promise((resolve, reject) => {
+    https.get(url, (res) => {
+      if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location && hops < 5) {
+        res.resume();
+        return resolve(download(new URL(res.headers.location, url).toString(), dest, onProgress, hops + 1));
+      }
+      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`HTTP ${res.statusCode}`)); }
+      const total = +res.headers['content-length'] || 0;
+      let got = 0;
+      const out = fs.createWriteStream(dest);
+      res.on('data', (d) => { got += d.length; if (total) onProgress(got / total); });
+      res.pipe(out);
+      out.on('finish', () => out.close(resolve));
+      out.on('error', reject);
+    }).on('error', reject);
+  });
+}
+
+let modelReady = null;
+function ensureVoiceModel() {
+  // One download at a time; a file that fails the checksum is deleted, never used.
+  if (modelReady) return modelReady;
+  modelReady = (async () => {
+    const file = modelPath();
+    if (fs.existsSync(file) && await sha256(file) === VOICE_MODEL.sha256) return true;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = file + '.part';
+    await download(VOICE_MODEL.url, tmp, (f) => send('voice-model-progress', f));
+    if (await sha256(tmp) !== VOICE_MODEL.sha256) {
+      fs.rmSync(tmp, { force: true });
+      throw new Error('the wake-word model failed its checksum — not used');
+    }
+    fs.renameSync(tmp, file);
+    return true;
+  })().catch((e) => { modelReady = null; throw e; });
+  return modelReady;
+}
+
+function setupVoice() {
+  // zoro-wake://local/... serves ONLY the isolated wake-word frame (wake.html + its two
+  // scripts) and the verified model. A sandboxed frame can't read app files from disk.
+  const WAKE_FILES = {
+    '/wake.html': [path.join(__dirname, 'renderer', 'wake.html'), 'text/html'],
+    '/wake.js': [path.join(__dirname, 'renderer', 'wake.js'), 'text/javascript'],
+    '/vosk.js': [path.join(__dirname, 'node_modules', 'vosk-browser', 'dist', 'vosk.js'), 'text/javascript'],
+  };
+  protocol.handle('zoro-wake', async (req) => {
+    const u = new URL(req.url);
+    let file = null, type = '';
+    if (u.host === 'local' && WAKE_FILES[u.pathname]) [file, type] = WAKE_FILES[u.pathname];
+    else if (u.host === 'local' && u.pathname === '/model.tar.gz') [file, type] = [modelPath(), 'application/gzip'];
+    if (!file || !fs.existsSync(file)) return new Response('not found', { status: 404 });
+    const res = await net.fetch(require('url').pathToFileURL(file).toString());
+    return new Response(res.body, { headers: { 'content-type': type,
+                                              'access-control-allow-origin': '*' } });
+  });
+  // Microphone: only for Zoro's own window, and audio only (never camera / screen).
+  const ok = (wc, perm, details) => wc === (win && win.webContents) && perm === 'media' &&
+    (!details || !details.mediaTypes || details.mediaTypes.every((t) => t === 'audio'));
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb, details) => cb(ok(wc, perm, details)));
+  session.defaultSession.setPermissionCheckHandler((wc, perm) =>
+    perm === 'media' ? wc === (win && win.webContents) : false);
+}
+
+function buildTrayMenu() {
+  if (!tray) return;
+  const wake = voicePrefs().wake;
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open Zoro', click: showWindow },
+    { label: 'Talk to Zoro  (Ctrl+Alt+Z)', click: () => send('command', { type: 'talk' }) },
+    { label: 'Listen for "Hey Zoro"', type: 'checkbox', checked: wake,
+      click: (item) => { setVoicePrefs({ wake: item.checked });
+                         send('command', { type: 'wake', on: item.checked }); } },
+    { type: 'separator' },
     { label: 'Stop current task', click: () => send('command', { type: 'stop' }) },
     { label: 'Emergency stop (kill switch)', click: () => send('command', { type: 'kill' }) },
     { type: 'separator' },
     { label: 'Quit Zoro', click: () => { quitting = true; app.quit(); } },
   ]));
+}
+
+function createTray() {
+  tray = new Tray(nativeImage.createFromPath(path.join(ASSETS, 'tray.png')));
+  tray.setToolTip('Zoro');
+  buildTrayMenu();
   tray.on('click', showWindow);
 }
 
@@ -140,14 +249,23 @@ ipcMain.on('attention', (_e, { title, body }) => {
   if (tray) tray.setToolTip(`Zoro — ${title}`);
 });
 ipcMain.on('show', showWindow);
+ipcMain.handle('voice-prefs', () => voicePrefs());
+ipcMain.handle('voice-set-wake', (_e, on) => setVoicePrefs({ wake: !!on }));
+ipcMain.handle('voice-model', async () => {
+  await ensureVoiceModel();
+  return 'zoro-wake://local/model.tar.gz';
+});
 
 // ---------------------------------------------------------------------------- lifecycle
 app.whenReady().then(() => {
+  setupVoice();
   startEngine();
   createWindow();
   createTray();
   // Emergency stop from anywhere: Ctrl+Alt+Esc engages the kill switch.
   globalShortcut.register('Control+Alt+Escape', () => send('command', { type: 'kill' }));
+  // Talk to Zoro from anywhere (no wake word needed).
+  globalShortcut.register('Control+Alt+Z', () => send('command', { type: 'talk' }));
 });
 app.on('before-quit', () => { quitting = true; });
 app.on('will-quit', () => {

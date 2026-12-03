@@ -1,0 +1,16 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Wake-word recogniser, isolated: a sandboxed frame with no privileges (no Zoro bridge, no
+     network except the local model scheme). Vosk's compiled engine needs eval, which the main
+     window must never allow — so it runs only here. It hears audio only in "wake" mode and
+     answers only "woke". -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src zoro-wake: 'unsafe-eval' 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src zoro-wake:;">
+</head>
+<body>
+<script src="zoro-wake://local/vosk.js"></script>
+<script src="zoro-wake://local/wake.js"></script>
+</body>
+</html>

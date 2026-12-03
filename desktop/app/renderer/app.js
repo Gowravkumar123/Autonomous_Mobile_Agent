@@ -46,11 +46,51 @@
     const info = await window.zoro.engineInfo();
     if (!info.port) { setStatus('warn', 'Starting Zoro engine…'); reconnectTimer = setTimeout(connect, 700); return; }
     ws = new WebSocket(`ws://127.0.0.1:${info.port}/?token=${encodeURIComponent(info.token)}`);
-    ws.onmessage = (e) => { try { handle(JSON.parse(e.data)); } catch (err) { console.error(err); } };
+    ws.binaryType = 'arraybuffer';
+    ws.onmessage = (e) => {
+      if (e.data instanceof ArrayBuffer) { voice.playFrame(e.data); return; }   // Zoro's speech
+      try { handle(JSON.parse(e.data)); } catch (err) { console.error(err); }
+    };
     ws.onclose = () => { setStatus('bad', 'Engine disconnected — reconnecting…'); reconnectTimer = setTimeout(connect, 1000); };
   }
   window.zoro.onEngineStatus((s) => { if (s.ready) connect(); else setStatus('bad', 'Engine stopped — restarting…'); });
-  window.zoro.onCommand((c) => send(c));
+  window.zoro.onCommand((c) => {
+    if (c.type === 'talk') return voice.talk();
+    if (c.type === 'wake') { $('wakeToggle').checked = !!c.on; return voice.setWake(c.on); }
+    send(c);
+  });
+
+  // ------------------------------------------------------------------ voice
+  const voice = window.createZoroVoice({
+    sendJson: send,
+    sendBinary: (buf) => { if (ws && ws.readyState === 1) ws.send(buf); },
+    status: (kind, text) => {
+      $('voiceStatus').textContent = text || '';
+      $('voiceStatus').className = 'voice-status small ' + kind;
+      const live = kind === 'live';
+      $('micBtn').classList.toggle('live', live);
+      $('micBtn').setAttribute('aria-pressed', String(live));
+      $('micBtn').textContent = live ? 'Listening' : 'Talk';
+    },
+    caption: (who, text) => {
+      if (who === 'you' && !running()) return;        // a new request shows up as its task
+      const line = el('div', 'voice-line ' + who, (who === 'you' ? 'You said: ' : 'Zoro: ') + text);
+      if (!current) newAgentMessage('');
+      current.root.appendChild(line);
+      scrollDown();
+    },
+  });
+  $('micBtn').addEventListener('click', () => voice.talk());
+  $('wakeToggle').addEventListener('change', async (e) => {
+    await window.zoro.setWake(e.target.checked);
+    voice.setWake(e.target.checked);
+  });
+  window.zoro.onVoiceModelProgress((f) =>
+    voice.state !== 'live' && ($('voiceStatus').textContent = `Downloading wake-word model ${Math.round(f * 100)}%`));
+  window.zoro.voicePrefs().then((p) => {
+    $('wakeToggle').checked = !!p.wake;
+    if (p.wake) voice.setWake(true);
+  });
 
   // ------------------------------------------------------------------ events
   function handle(ev) {
@@ -71,6 +111,7 @@
       case 'permissions': return renderPerms(ev.always || []);
       case 'chrome_profiles': return renderProfiles(ev);
       case 'error': return onError(ev);
+      case 'voice': return voice.onServerEvent(ev.event);
     }
   }
 

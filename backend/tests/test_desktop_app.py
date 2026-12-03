@@ -114,7 +114,94 @@ async def unit_result_once() -> None:
     check(eng.task_state == "COMPLETED", "...and the engine treats the answered task as finished")
 
 
+async def unit_voice_relay() -> None:
+    """The window's mic <-> the server voice session, through the engine (which holds the
+    token). Nothing is streamed before a conversation opens; only safe controls pass."""
+    from onepiece_desktop.voice_relay import VoiceRelay, session_id
+
+    class FakeServerWs:
+        def __init__(self):
+            self.sent: list = []
+            self.inbox: asyncio.Queue = asyncio.Queue()
+            self.closed = False
+
+        async def send(self, m):
+            self.sent.append(m)
+
+        async def close(self):
+            self.closed = True
+            await self.inbox.put(None)
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            m = await self.inbox.get()
+            if m is None:
+                raise StopAsyncIteration
+            return m
+
+    srv = FakeServerWs()
+    seen: dict = {}
+
+    async def connect(url, additional_headers=None, max_size=None):
+        seen["url"], seen["auth"] = url, additional_headers
+        return srv
+    to_ui: list = []
+    events: list = []
+
+    async def ui(m):
+        to_ui.append(m)
+
+    async def hook(ev):
+        events.append(ev)
+    r = VoiceRelay("http://srv:8033", "tok", "desktop-ab c", ui, on_event=hook, connect=connect)
+    check(session_id("desktop-ab c") == "desk-desktop-ab-c", "voice session id is sanitised")
+    await r.audio(b"\x00" * 640)
+    check(srv.sent == [], "no conversation open -> mic audio is dropped (nothing leaves the PC)")
+    await r.start()
+    check(seen["url"] == "ws://srv:8033/v1/voice/desk-desktop-ab-c?mode=duplex"
+          and seen["auth"] == {"Authorization": "Bearer tok"},
+          "the engine opens the server voice session with ITS token")
+    await r.audio(b"\x01" * 640)
+    await r.control({"type": "playback", "state": "start", "ms": 900})
+    await r.control({"type": "approve_everything"})
+    check(srv.sent[0] == b"\x01" * 640 and len(srv.sent) == 2 and "playback" in srv.sent[1],
+          "mic frames + playback reports are relayed; unknown controls are not")
+    await srv.inbox.put(b"\x02" * 640)
+    await srv.inbox.put(json.dumps({"type": "task_event", "event": {"task_id": "t9"}}))
+    for _ in range(50):
+        if len(to_ui) >= 2:
+            break
+        await asyncio.sleep(0.02)
+    check(to_ui[0] == b"\x02" * 640 and to_ui[1]["type"] == "voice" and events
+          and events[0]["event"]["task_id"] == "t9",
+          "Zoro's speech frames + events reach the window and the engine hook")
+    await r.stop()
+    check(srv.closed and not r.live and to_ui[-1] == {"type": "voice", "event": {"type": "closed"}},
+          "stop closes the stream and tells the window")
+
+    # A task started by voice is shown in the app like a typed one.
+    eng = Engine(home=Path(tempfile.mkdtemp()))
+    sent: list = []
+
+    async def emit(ev):
+        sent.append(ev)
+
+    async def api(method, path, body=None):
+        return {"task_id": "t9", "state": "RUNNING", "prompt": "open notepad"}
+
+    async def follow(tid):
+        return None
+    eng.emit, eng._api, eng._follow = emit, api, follow       # type: ignore[assignment]
+    await eng._voice_event({"type": "task_event", "event": {"task_id": "t9"}})
+    check(eng.task_id == "t9" and any(e.get("type") == "task" and e.get("via") == "voice"
+                                      for e in sent),
+          "a voice-started task is adopted by the app (steps, approvals, Stop)")
+
+
 async def main() -> None:
+    await unit_voice_relay()
     await unit_result_once()
     import httpx
     import uvicorn

@@ -14,5 +14,8 @@
     "playwright": "^1.49.1"
   },
   "productName": "Zoro",
-  "private": true
+  "private": true,
+  "dependencies": {
+    "vosk-browser": "^0.0.8"
+  }
 }

@@ -136,6 +136,8 @@ class Engine:
         self._agent_task: asyncio.Task | None = None
         self._events_task: asyncio.Task | None = None
         self.clients: set = set()
+        self.voice = None                  # VoiceRelay while a voice conversation streams
+        self._voice_ws = None              # the window that owns that stream
         self.task_id = ""
         self.task_state = ""
         self._perm_pending: dict[str, asyncio.Future] = {}
@@ -198,6 +200,7 @@ class Engine:
         return self.port
 
     async def stop(self) -> None:
+        await self._voice_stop()
         if self.agent is not None:
             await self.agent.close()
         for t in (self._agent_task, self._events_task):
@@ -284,13 +287,92 @@ class Engine:
                                       "title": ""}))
         try:
             async for raw in ws:
+                if isinstance(raw, (bytes, bytearray)):
+                    # Mic audio for the voice stream (only the window that opened it).
+                    if self.voice is not None and self._voice_ws is ws:
+                        await self.voice.audio(bytes(raw))
+                    continue
                 try:
-                    await self._command(json.loads(raw))
+                    m = json.loads(raw)
+                    if str(m.get("type", "")).startswith("voice_"):
+                        await self._voice_command(ws, m)
+                    else:
+                        await self._command(m)
                 except Exception as e:                     # never kill the link
                     log.exception("command failed")
                     await self.emit({"type": "error", "message": str(e)[:300]})
         finally:
             self.clients.discard(ws)
+            if self._voice_ws is ws:
+                await self._voice_stop()
+
+    # ------------------------------------------------------------------ voice
+    async def _voice_command(self, ws, m: dict) -> None:
+        t = m.get("type")
+        if t == "voice_start":
+            if not self.cfg.get("token"):
+                await ws.send(json.dumps({"type": "voice", "event": {
+                    "type": "error", "message": "pair Zoro with the server first"}}))
+                return
+            if self.voice is not None and self._voice_ws is not ws:
+                await self._voice_stop()
+            if self.voice is None:
+                from .voice_relay import VoiceRelay
+
+                async def to_ui(data) -> None:
+                    try:
+                        await ws.send(data if isinstance(data, bytes) else
+                                      json.dumps(data, default=str))
+                    except Exception:
+                        pass
+                self.voice = VoiceRelay(self.cfg["server"], self.cfg["token"],
+                                        self.cfg.get("device_id", ""), to_ui,
+                                        on_event=self._voice_event)
+                self._voice_ws = ws
+            try:
+                await self.voice.start()
+            except Exception as e:
+                self.voice, self._voice_ws = None, None
+                await ws.send(json.dumps({"type": "voice", "event": {
+                    "type": "error", "message": f"voice connection failed: {e}"[:200]}}))
+        elif t == "voice_stop":
+            await self._voice_stop()
+        elif t == "voice_ctl" and self.voice is not None:
+            await self.voice.control(m.get("msg") or {})
+
+    async def _voice_stop(self) -> None:
+        v, self.voice, self._voice_ws = self.voice, None, None
+        if v is not None:
+            await v.stop()
+
+    async def _voice_event(self, ev: dict) -> None:
+        """A task the user started BY VOICE runs on this desktop: show it in the app like a
+        typed one (steps, approvals, result, Stop)."""
+        tid = ""
+        if ev.get("type") == "task_event":
+            tid = str((ev.get("event") or {}).get("task_id") or "")
+        elif ev.get("type") == "ready":
+            tid = str(ev.get("task_id") or "")
+        if tid and tid != self.task_id and (not self.task_id or self.task_state in TERMINAL):
+            await self.adopt_task(tid)
+
+    async def adopt_task(self, task_id: str) -> None:
+        try:
+            t = await self._api("GET", f"/v1/tasks/{task_id}")
+        except Exception as e:
+            log.info("adopt %s failed: %s", task_id, e)
+            return
+        if t.get("state") in TERMINAL:
+            return
+        self.perms.new_task()
+        self._denied.clear()
+        self._sync_allowed()
+        self.task_id, self.task_state = task_id, t.get("state", "RUNNING")
+        await self.emit({"type": "task", "task_id": task_id, "state": self.task_state,
+                         "prompt": t.get("prompt", ""), "via": "voice"})
+        if self._events_task:
+            self._events_task.cancel()
+        self._events_task = asyncio.create_task(self._follow(task_id))
 
     async def _command(self, m: dict) -> None:
         t = m.get("type")

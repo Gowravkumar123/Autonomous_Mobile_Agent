@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ws://127.0.0.1:*;">
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-src zoro-wake:; connect-src ws://127.0.0.1:*;">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Zoro</title>
 <link rel="stylesheet" href="styles.css">
@@ -13,6 +13,8 @@
   <div class="brand"><img src="../assets/icon.png" alt=""><span>Zoro</span></div>
   <div class="status" id="status"><span class="dot"></span><span id="statusText">Starting…</span></div>
   <div class="bar-actions">
+    <span class="voice-status muted small" id="voiceStatus"></span>
+    <button class="ghost mic" id="micBtn" title="Talk to Zoro (Ctrl+Alt+Z)" aria-pressed="false">Talk</button>
     <button class="ghost" id="settingsBtn" title="Settings">Settings</button>
   </div>
 </header>
@@ -71,6 +73,13 @@
     <p class="muted small">Zoro opens Chrome in this profile (its sign-ins and history).</p>
   </section>
   <section>
+    <h3>Voice</h3>
+    <label class="row"><input type="checkbox" id="wakeToggle"> Listen for "Hey Zoro"</label>
+    <p class="muted small">The wake word is recognised offline on this PC — nothing is sent until
+      you say "Hey Zoro" (or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Z</kbd>). Then the
+      conversation goes to your server until it goes quiet. First use downloads a ~40 MB model.</p>
+  </section>
+  <section>
     <h3>Apps Zoro may always use</h3>
     <ul class="perms" id="permList"></ul>
     <p class="muted small">Apps you allowed "always". Remove one to be asked again.</p>
@@ -86,6 +95,7 @@
   </section>
 </aside>
 
+<script src="voice.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

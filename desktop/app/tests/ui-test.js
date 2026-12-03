@@ -100,6 +100,16 @@ function check(cond, label) {
     // ---- no HTML injection from agent text ----
     const injected = await page.locator('.messages script, .messages img').count();
     check(injected === 0, 'chat renders agent text as text (no injected elements)');
+
+    // ---- voice ----
+    check(await page.isVisible('#micBtn') && (await page.textContent('#micBtn')).trim() === 'Talk',
+          'Talk button (Ctrl+Alt+Z) is in the header');
+    const csp = await page.getAttribute('meta[http-equiv="Content-Security-Policy"]', 'content');
+    check(!/unsafe-eval/.test(csp) && /script-src 'self';/.test(csp) && /frame-src zoro-wake:/.test(csp),
+          "main window stays strict: no eval; the wake-word engine only in its zoro-wake frame");
+    await page.click('#settingsBtn');
+    check(!(await page.isChecked('#wakeToggle')), '"Hey Zoro" wake word is OFF until the user turns it on');
+    await page.click('#closeDrawer');
   } catch (e) {
     console.log('FAIL ' + e.message.split('\n')[0]);
     failed += 1;

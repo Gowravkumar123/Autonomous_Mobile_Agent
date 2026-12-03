@@ -108,3 +108,15 @@ main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 380px; min-
 .perms li button { padding: 3px 10px; font-size: 12.5px; }
 #chromeProfile { width: 100%; }
 .result .feedback { margin-top: 10px; }
+
+/* ---- voice ---- */
+.voice-status { margin-right: 6px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-status.live { color: var(--accent); }
+.voice-status.error { color: var(--danger); }
+.mic.live { border-color: var(--accent); color: var(--accent); }
+.mic.live::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px;
+  border-radius: 50%; background: var(--accent); animation: micpulse 1.2s ease-in-out infinite; }
+@keyframes micpulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .mic.live::before { animation: none; } }
+.voice-line { font-size: 13px; color: var(--muted); margin: 4px 0; }
+.voice-line.zoro { color: inherit; }
