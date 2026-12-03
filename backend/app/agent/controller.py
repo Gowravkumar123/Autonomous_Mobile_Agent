@@ -729,9 +729,13 @@ class AgentController:
         attempts = [screen.screenshot_b64, None] if use_vision else [None, None]
         for image in attempts:
             try:
+                # Stuck (a reflection is in play): think harder about the next step.
+                stuck = bool(feedback) and image is None
                 data = await self.llm.complete_json(
                     ACTION_SYSTEM, user, temperature=0.1,
-                    max_tokens=s.action_max_tokens, image_b64=image)
+                    max_tokens=max(s.action_max_tokens, s.think_max_tokens) if stuck
+                    else s.action_max_tokens, image_b64=image,
+                    **({"reasoning_effort": s.think_reasoning_effort} if stuck else {}))
                 action = AgentAction(**data)
                 if (action.type == ActionType.TAP_XY and screen.screenshot_b64
                         and not screen.ocr_items):

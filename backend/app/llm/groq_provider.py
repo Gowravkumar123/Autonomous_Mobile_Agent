@@ -53,7 +53,7 @@ class GroqProvider(LLMProvider):
         self.reasoning_effort = reasoning_effort
 
     def _payload(self, system: str, user: str, temperature: float, max_tokens: int,
-                 json_mode: bool, image_b64: str | None) -> dict:
+                 json_mode: bool, image_b64: str | None, reasoning_effort: str = "") -> dict:
         if image_b64:
             user_content = [
                 {"type": "text", "text": user},
@@ -75,13 +75,14 @@ class GroqProvider(LLMProvider):
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
-        if self.reasoning_effort and "gpt-oss" in model:
-            payload["reasoning_effort"] = self.reasoning_effort
+        effort = reasoning_effort or self.reasoning_effort
+        if effort and "gpt-oss" in model:
+            payload["reasoning_effort"] = effort
         return payload
 
     async def complete(self, system: str, user: str, *, temperature: float = 0.2,
                        max_tokens: int = 1024, json_mode: bool = False,
-                       image_b64: str | None = None) -> str:
+                       image_b64: str | None = None, reasoning_effort: str = "") -> str:
         from .. import observability as obs
         model = self.vision_model if image_b64 else self.model
         headers = {"Authorization": f"Bearer {self.api_key}"}
@@ -89,7 +90,7 @@ class GroqProvider(LLMProvider):
                 "gen_ai.system": "groq", "gen_ai.operation.name": "chat",
                 "gen_ai.request.model": model, "gen_ai.request.max_tokens": max_tokens,
                 "gen_ai.request.temperature": temperature, "llm.vision": bool(image_b64),
-                "llm.reasoning_effort": self.reasoning_effort or "default"}) as sp:
+                "llm.reasoning_effort": reasoning_effort or self.reasoning_effort or "default"}) as sp:
             obs.content(sp, "input.value", f"{system}\n\n{user}")
             totals = {"in": 0, "out": 0, "reason": 0, "requests": 0, "queue_s": 0.0}
 
@@ -110,7 +111,7 @@ class GroqProvider(LLMProvider):
                     r = await client.post(
                         GROQ_URL, headers=headers,
                         json=self._payload(system, user, temperature, max_tokens, json_mode,
-                                           image_b64))
+                                           image_b64, reasoning_effort))
                     # Some models 400 on strict json_object with a `json_validate_failed`.
                     # Retry once without response_format — extract_json() parses the result.
                     if r.status_code == 400 and json_mode and "json_validate_failed" in r.text:
@@ -118,7 +119,7 @@ class GroqProvider(LLMProvider):
                         r = await client.post(
                             GROQ_URL, headers=headers,
                             json=self._payload(system, user, temperature, max_tokens, False,
-                                               image_b64))
+                                               image_b64, reasoning_effort))
                     # gpt-oss sometimes answers with a NATIVE function call when the prompt
                     # lists tools; Groq rejects it (tool_use_failed). Retry once telling it
                     # not to; if it insists and this is an action decision, salvage the
@@ -129,7 +130,7 @@ class GroqProvider(LLMProvider):
                         r = await client.post(
                             GROQ_URL, headers=headers,
                             json=self._payload(system + NO_NATIVE_TOOLS, user, temperature,
-                                               max_tokens, json_mode, image_b64))
+                                               max_tokens, json_mode, image_b64, reasoning_effort))
                         if r.status_code == 400 and "tool_use_failed" in r.text:
                             salvaged = _salvage_tool_call(r.text, system) or \
                                 _salvage_tool_call(failed.text, system)
@@ -146,11 +147,11 @@ class GroqProvider(LLMProvider):
                     # room (pay for extra tokens only when actually needed).
                     if not content.strip() and finish == "length":
                         obs.set_attrs(sp, **{"llm.retry.empty_length": True})
-                        bigger = min(max_tokens * 2, 4096)
+                        bigger = min(max_tokens * 2, max(4096, 16384 if max_tokens >= 4096 else 4096))
                         r = await client.post(
                             GROQ_URL, headers=headers,
                             json=self._payload(system, user, temperature, bigger, json_mode,
-                                               image_b64))
+                                               image_b64, reasoning_effort))
                         r.raise_for_status()
                         data2 = r.json()
                         account(data2)

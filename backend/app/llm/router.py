@@ -46,8 +46,11 @@ class LLMRouter(LLMProvider):
 
     async def _run(self, chain: list[LLMProvider], system: str, user: str, **kw) -> str:
         last: Exception | None = None
+        effort = kw.pop("reasoning_effort", None)
         for provider in chain:
             try:
+                if effort and isinstance(provider, GroqProvider):
+                    return await provider.complete(system, user, reasoning_effort=effort, **kw)
                 return await provider.complete(system, user, **kw)
             except LLMError as e:
                 last = e
@@ -60,6 +63,17 @@ class LLMRouter(LLMProvider):
     async def complete_json(self, system: str, user: str, **kw) -> dict:
         return extract_json(await self._run(self.chain, system, user, json_mode=True, **kw))
 
-    # Cheaper model path for the simpler structured calls (intent + planning).
+    # Cheaper model path for the simpler structured calls (intent, queries, compaction).
     async def complete_json_fast(self, system: str, user: str, **kw) -> dict:
+        return extract_json(await self._run(self.fast_chain, system, user, json_mode=True, **kw))
+
+    # THINKING path: research, planning, replanning, playbooks — the calls where depth pays.
+    # Same gpt-oss model at a higher reasoning effort (low effort there was backwards: the
+    # agent's hardest decisions got the least thought). Hidden reasoning tokens count
+    # against max_tokens, so the budget is raised to match.
+    async def complete_json_think(self, system: str, user: str, **kw) -> dict:
+        from ..config import get_settings
+        s = get_settings()
+        kw["max_tokens"] = max(int(kw.get("max_tokens") or 0), s.think_max_tokens)
+        kw.setdefault("reasoning_effort", s.think_reasoning_effort)
         return extract_json(await self._run(self.fast_chain, system, user, json_mode=True, **kw))

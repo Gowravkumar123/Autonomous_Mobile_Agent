@@ -104,6 +104,7 @@
       case 'step': return onStep(ev);
       case 'screen': return onScreen(ev);
       case 'permission_request': return onPermission(ev);
+      case 'permission_decided': return onPermissionDecided(ev);
       case 'approval_request': return onApproval(ev);
       case 'question': return onQuestion(ev);
       case 'handoff': return onHandoff(ev);
@@ -201,7 +202,18 @@
     row.appendChild(button('Always allow', '', decide('always', 'Always allowed (change in Settings)')));
     row.appendChild(button('Deny', '', decide('deny', 'Denied')));
     c.appendChild(row);
+    permCards[ev.id] = c;
     window.zoro.attention('Zoro needs permission', `Allow Zoro to use ${name}?`);
+  }
+
+  // Answered by voice ("allow", "always allow", "deny"): close the card the same way.
+  const permCards = {};
+  function onPermissionDecided(ev) {
+    const c = permCards[ev.id];
+    delete permCards[ev.id];
+    if (!c || c.classList.contains('done')) return;
+    settle(c, { once: 'Allowed for this task (by voice)', always: 'Always allowed (by voice)',
+                deny: 'Denied (by voice)' }[ev.decision] || 'Answered by voice');
   }
 
   function onApproval(ev) {

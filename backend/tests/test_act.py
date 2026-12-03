@@ -217,7 +217,7 @@ async def replans_after_two_misses() -> None:
         if system is strategist.REPLAN_SYSTEM:
             return {"steps": ["Search templates instead", "Open a template"], "why": "menu dead end"}
         raise RuntimeError("no LLM in tests")
-    c.llm.complete_json_fast = fake_fast
+    c.llm.complete_json_fast = c.llm.complete_json_think = fake_fast
     real_web = strategist._web_notes
 
     async def no_web(q):
@@ -276,7 +276,7 @@ async def dead_end_is_blocked() -> None:
             calls.append("replan")
             return {"steps": ["Select the text, press Enter, then type"], "why": "keyboard"}
         raise RuntimeError("no LLM in tests")
-    c.llm.complete_json_fast = fake_fast
+    c.llm.complete_json_fast = c.llm.complete_json_think = fake_fast
     real_web = strategist._web_notes
     searched: list[str] = []
 

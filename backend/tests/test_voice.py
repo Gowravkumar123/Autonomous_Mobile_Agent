@@ -670,7 +670,68 @@ async def webrtc_check() -> None:
     await sess.close()
 
 
+async def desktop_voice_control() -> None:
+    """Desktop: answer the app's own permission prompt by voice, and stop/pause a task the
+    user TYPED in the app (not only one started by voice) — but only the owner's task."""
+    from app.voice.session import Backend, VoiceSession
+    tasks = {"typed": _FakeTask(), "other": _FakeTask()}
+    tasks["typed"].owner, tasks["typed"].device_id = "desktop-me", "desktop-me"
+    tasks["other"].owner, tasks["other"].device_id = "desktop-someone", "desktop-someone"
+    ops, created = [], []
+
+    async def lookup(tid):
+        return tasks.get(tid)
+
+    async def ctl(task_id, op, **a):
+        ops.append((task_id, op))
+        return True
+
+    async def create(text):
+        created.append(text)
+        return "t-new"
+    q: asyncio.Queue = asyncio.Queue()
+    b = Backend(create_task=create, lookup=lookup, ctl=ctl, subscribe=lambda: q,
+                unsubscribe=lambda _q: None, stt=fake_stt, tts=fake_tts)
+    s = VoiceSession("desk-desktop-me", "desktop-me", b)
+    sent: list = []
+
+    class T:
+        async def send_json(self, m):
+            sent.append(m)
+
+        async def send_audio(self, f):
+            pass
+    s.transport = T()
+    s._open_attention(1000)
+
+    await s.handle_json({"type": "follow", "task_id": "other"})
+    check(s.task_id == "", "voice can't take over ANOTHER device's task")
+    await s.handle_json({"type": "follow", "task_id": "typed"})
+    check(s.task_id == "typed", "voice follows the task typed in the desktop app")
+
+    await s.handle_json({"type": "local_prompt", "active": True,
+                         "text": "May I use Google Chrome? Say allow, always allow, or deny."})
+    reply, intent = await s._route("Allow.", 0.9, "voice", 600)
+    check(intent == "local_prompt" and {"type": "local_answer", "decision": "once"} in sent
+          and not created, "'allow' answers the app's permission prompt (not a new task)")
+    await s.handle_json({"type": "local_prompt", "active": True, "text": "May I use Notepad?"})
+    await s._route("Always allow", 0.9, "voice", 600)
+    await s.handle_json({"type": "local_prompt", "active": True, "text": "May I use Excel?"})
+    await s._route("Don't allow.", 0.9, "voice", 600)
+    decisions = [m["decision"] for m in sent if m.get("type") == "local_answer"]
+    check(decisions == ["once", "always", "deny"], f"always allow / don't allow ({decisions})")
+    await s.handle_json({"type": "local_prompt", "active": True, "text": "May I use Word?"})
+    reply, intent = await s._route("open my email please", 0.9, "voice", 900)
+    check(intent == "local_prompt_unclear" and not created,
+          "while the prompt is open, other speech is asked to answer it (no task started)")
+
+    reply, intent = await s._route("stop", 0.9, "voice", 500)
+    check(intent == "cancel" and ("typed", "cancel") in ops, f"({intent}, {ops}) " +
+          "'stop' cancels the task the user typed in the app")
+
+
 async def main() -> None:
+    await desktop_voice_control()
     unit_audio()
     await live_regression()
     await addressing_regression()

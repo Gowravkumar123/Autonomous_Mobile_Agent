@@ -87,6 +87,13 @@ PLAYBOOK_MATCH_SYSTEM = (
 )
 
 
+async def _think(llm, system: str, user: str, **kw) -> dict:
+    """The agent's hard decisions (research, replanning, playbooks) at HIGH reasoning effort.
+    Falls back to the fast path for routers/test doubles without a thinking path."""
+    fn = getattr(llm, "complete_json_think", None) or llm.complete_json_fast
+    return await fn(system, user, **kw)
+
+
 def _clip(s: str, n: int) -> str:
     s = (s or "").strip()
     return s if len(s) <= n else s[: n - 1] + "…"
@@ -154,7 +161,7 @@ async def research(task: Task, llm) -> str:
     user = (f"GOAL: {task.goal}\nAPP: {app or '(choose the right app/site)'}\n"
             f"USER REQUEST: {task.prompt}\n"
             + (f"WEB SEARCH RESULTS:\n{web}\n" if web else "WEB SEARCH: unavailable — use your knowledge.\n"))
-    data = await llm.complete_json_fast(RESEARCH_SYSTEM, user, temperature=0.2, max_tokens=1400)
+    data = await _think(llm, RESEARCH_SYSTEM, user, temperature=0.2, max_tokens=1400)
     guide = _clip(str(data.get("guide") or ""), GUIDE_MAX)
     if guide:
         task.log("note", "research: guide written" + (" (web + model)" if web else " (model)"),
@@ -305,7 +312,7 @@ async def replan(task: Task, llm, screen, reason: str) -> bool:
             + "ACTIONS SO FAR (newest last):\n" + "\n".join(f"  {h}" for h in task.history[-15:])
             + f"\nNOW ON SCREEN:\n{_screen_brief(screen)}")
     try:
-        data = await llm.complete_json_fast(REPLAN_SYSTEM, user, temperature=0.2, max_tokens=1200)
+        data = await _think(llm, REPLAN_SYSTEM, user, temperature=0.2, max_tokens=1200)
     except Exception as e:
         log.info("replan failed: %s", e)
         return False
@@ -380,7 +387,7 @@ async def learn_playbook(task: Task, llm, memory, owner: str, verified: bool) ->
             + "\n".join(f"  {h}" for h in task.history[-40:])
             + (f"\nPLAN USED:{plan_view(task)}" if task.plan else ""))
     try:
-        data = await llm.complete_json_fast(PLAYBOOK_SYSTEM, user, temperature=0.1, max_tokens=1200)
+        data = await _think(llm, PLAYBOOK_SYSTEM, user, temperature=0.1, max_tokens=1200)
         text = _clip(str(data.get("playbook") or ""), PLAYBOOK_MAX)
     except Exception as e:
         log.info("playbook learning skipped: %s", e)

@@ -37,6 +37,9 @@ _NO_WORDS = (r"no|nope|nah|don'?t|do not|reject|deny|decline|cancel( it| that)?|
 YES = re.compile(rf"^\W*({_YES_WORDS})\b(?!.*\b(but|wait|not|don'?t|change|instead)\b)"
                  rf"[\w\s,.!'-]{{0,24}}$", re.I)
 NO = re.compile(rf"^\W*({_NO_WORDS})\b[\w\s,.!'-]{{0,24}}$", re.I)
+ALLOW = re.compile(r"^\W*(allow|allowed|permit|grant)( it| that| once| this( time)?| chrome| access)?\W*$", re.I)
+ALWAYS = re.compile(r"^\W*(always( allow(ed)?)?|allow( it)? always)\W*$", re.I)
+DENY = re.compile(r"^\W*(deny|denied|don'?t allow|do not allow|block( it)?|disallow)\W*$", re.I)
 STOP = re.compile(r"^\W*(stop|cancel|abort|never ?mind|forget it)\b.{0,20}$", re.I)
 PAUSE = re.compile(r"^\W*(pause|hold on|wait( a (sec|second|minute|moment))?)\W*$", re.I)
 RESUME = re.compile(r"^\W*(resume|continue|carry on|go on|keep going)\W*$", re.I)
@@ -138,6 +141,9 @@ class VoiceSession:
         self._workers: list[asyncio.Task] = []
         self._events_q: asyncio.Queue | None = None
         self.turns: list[dict] = []      # this session's turn log (metadata only)
+        # A prompt shown by the CLIENT app (e.g. desktop "Allow Zoro to use Chrome?"): the
+        # next allow/deny answer goes back to the client instead of becoming a task.
+        self._local_prompt = ""
 
     # ------------------------------------------------------------------ #
     # lifecycle
@@ -238,6 +244,22 @@ class VoiceSession:
             await self.barge_in()
         elif t == "mode" and msg.get("mode") in ("duplex", "ptt"):
             self.cfg.mode = msg["mode"]
+        elif t == "local_prompt":
+            text = str(msg.get("text", ""))[:200] if msg.get("active") else ""
+            fresh = text and text != self._local_prompt
+            self._local_prompt = text
+            if fresh:
+                self._open_attention(self.cfg.attention_after_reply_s + 12)
+                self._explicit_until = time.monotonic() + self.cfg.attention_after_reply_s + 12
+                self.say(text)
+        elif t == "follow":
+            # The client app is running a task (typed, not spoken): let voice stop / pause /
+            # report on it too. Only the session owner's own task.
+            tid = str(msg.get("task_id", ""))[:64]
+            task = await self.b.lookup(tid) if tid else None
+            if task is not None and self.owner in (getattr(task, "owner", ""),
+                                                   getattr(task, "device_id", "")):
+                self.task_id = tid
 
     async def barge_in(self) -> None:
         """User started talking over the agent: stop speech now, listen."""
@@ -352,6 +374,19 @@ class VoiceSession:
         task = await self.b.lookup(self.task_id) if self.task_id else None
         state = task.state.value if task is not None else ""
         active = task is not None and state not in TERMINAL
+
+        if self._local_prompt and STOP.match(text):
+            self._local_prompt = ""            # "stop" ends the whole task (handled below);
+        elif self._local_prompt:               # the app denies its open prompt on cancel
+            # Answer to the app's own prompt ("Allow Zoro to use Chrome?").
+            decision = ("always" if ALWAYS.match(text) else "deny" if (NO.match(text) or DENY.match(text))
+                        else "once" if (ALLOW.match(text) or YES.match(text)) else "")
+            if decision:
+                self._local_prompt = ""
+                await self._send({"type": "local_answer", "decision": decision})
+                return ({"always": "Okay, always allowed.", "once": "Okay, allowed.",
+                         "deny": "Okay, not allowed."}[decision], "local_prompt")
+            return ("Please say allow, always allow, or deny.", "local_prompt_unclear")
 
         p = self.pending
         if p.kind == "confirm_task":

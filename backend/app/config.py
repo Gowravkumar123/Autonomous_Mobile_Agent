@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     # Intent + planning are simple structured calls: "low" reasoning is cheaper and
     # leaves more of the cap for the answer. Action decisions keep the model default.
     fast_reasoning_effort: str = "low"
+    # Thinking calls (research, planning, replanning, playbooks, stuck decisions) use the
+    # same gpt-oss model with more reasoning. Hidden reasoning tokens count against
+    # max_tokens, hence the bigger budget.
+    think_reasoning_effort: str = "high"
+    think_max_tokens: int = 6000
     vision_sparse_max: int = 8      # use vision when a screen has <= this many elements
     vision_stuck_max: int = 28      # ...or when stuck, but only up to this element count
     max_elements_in_prompt: int = 55

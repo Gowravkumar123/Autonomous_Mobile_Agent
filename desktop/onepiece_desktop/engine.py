@@ -37,6 +37,12 @@ from .safety import HOME, Safety
 
 log = logging.getLogger("onepiece.engine")
 
+# Spoken names for the apps Zoro asks about ("May I use Google Chrome?").
+APP_NAMES = {"chrome.exe": "Google Chrome", "msedge.exe": "Microsoft Edge",
+             "firefox.exe": "Firefox", "code.exe": "VS Code", "notepad.exe": "Notepad",
+             "explorer.exe": "File Explorer", "winword.exe": "Word", "excel.exe": "Excel",
+             "powershell.exe": "Windows PowerShell", "whatsapp.exe": "WhatsApp"}
+
 OWN_EXES = ("zoro.exe", "electron.exe", "zoro desktop.exe")
 PERMISSION_TIMEOUT_S = 50.0      # < the server's 60 s act/observe timeout
 SCREEN_MIN_INTERVAL_S = 0.8
@@ -331,6 +337,7 @@ class Engine:
                 self._voice_ws = ws
             try:
                 await self.voice.start()
+                await self._voice_sync()
             except Exception as e:
                 self.voice, self._voice_ws = None, None
                 await ws.send(json.dumps({"type": "voice", "event": {
@@ -340,6 +347,26 @@ class Engine:
         elif t == "voice_ctl" and self.voice is not None:
             await self.voice.control(m.get("msg") or {})
 
+    async def _voice_sync(self) -> None:
+        """Let voice control what the APP is doing: stop / pause / status on a typed task,
+        and answer an open permission prompt by voice."""
+        if self.voice is None:
+            return
+        if self.task_id and self.task_state not in TERMINAL:
+            await self.voice.control({"type": "follow", "task_id": self.task_id})
+        await self._voice_prompt()
+
+    async def _voice_prompt(self) -> None:
+        if self.voice is None:
+            return
+        exe = next((x for x, _f in self._perm_requests.values()), "")
+        if exe:
+            name = APP_NAMES.get(exe.lower(), exe.rsplit(".", 1)[0])
+            await self.voice.control({"type": "local_prompt", "active": True,
+                                      "text": f"May I use {name}? Say allow, always allow, or deny."})
+        else:
+            await self.voice.control({"type": "local_prompt", "active": False})
+
     async def _voice_stop(self) -> None:
         v, self.voice, self._voice_ws = self.voice, None, None
         if v is not None:
@@ -347,7 +374,15 @@ class Engine:
 
     async def _voice_event(self, ev: dict) -> None:
         """A task the user started BY VOICE runs on this desktop: show it in the app like a
-        typed one (steps, approvals, result, Stop)."""
+        typed one (steps, approvals, result, Stop). A spoken answer to the app's permission
+        prompt is applied here (the server only recognised the words)."""
+        if ev.get("type") == "local_answer":
+            rid = next(iter(self._perm_requests), "")
+            if rid:
+                self._decide_permission(rid, str(ev.get("decision", "deny")))
+                await self.emit({"type": "permission_decided", "id": rid,
+                                 "decision": ev.get("decision"), "via": "voice"})
+            return
         tid = ""
         if ev.get("type") == "task_event":
             tid = str((ev.get("event") or {}).get("task_id") or "")
@@ -473,6 +508,8 @@ class Engine:
         if self._events_task:
             self._events_task.cancel()
         self._events_task = asyncio.create_task(self._follow(self.task_id))
+        if self.voice is not None:
+            await self.voice.control({"type": "follow", "task_id": self.task_id})
 
     async def stop_task(self) -> None:
         for fut in list(self._perm_pending.values()):
@@ -638,6 +675,7 @@ class Engine:
             self.safety.log({"event": "permission_request", "exe": exe})
             await self.emit({"type": "permission_request", "id": rid, "exe": exe,
                              "title": title[:120]})
+            await self._voice_prompt()
         try:
             return await asyncio.wait_for(asyncio.shield(fut), PERMISSION_TIMEOUT_S)
         except asyncio.TimeoutError:
@@ -657,6 +695,8 @@ class Engine:
         if not fut.done():
             fut.set_result(decision)
         self._perm_pending.pop(exe, None)
+        if self.voice is not None:
+            asyncio.ensure_future(self._voice_prompt())
 
 
 def _clean(s: str) -> str:

@@ -98,8 +98,9 @@ class VoiceRelay:
             log.info("voice send failed: %s", e)
 
     async def control(self, msg: dict) -> None:
-        """playback / interrupt / ptt / text — passed to the server's voice session."""
-        if self.ws is None or msg.get("type") not in ("playback", "interrupt", "ptt", "text"):
+        """playback / interrupt / ptt / text / local_prompt / follow -> the voice session."""
+        if self.ws is None or msg.get("type") not in ("playback", "interrupt", "ptt", "text",
+                                                          "local_prompt", "follow"):
             return
         try:
             await self.ws.send(json.dumps(msg))

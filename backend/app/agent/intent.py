@@ -131,7 +131,8 @@ async def make_plan(task: Task, llm: LLMRouter) -> None:
     s = get_settings()
     skill = registry.get(task.skill)
     try:
-        data = await llm.complete_json_fast(
+        think = getattr(llm, "complete_json_think", None) or llm.complete_json_fast
+        data = await think(                       # planning gets HIGH reasoning effort
             PLAN_SYSTEM, build_plan_user(task.goal, task.facts, skill.playbook,
                                          task.memory_context, task.guide),
             temperature=0.2, max_tokens=s.plan_max_tokens)
