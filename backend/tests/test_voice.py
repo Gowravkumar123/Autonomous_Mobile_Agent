@@ -725,6 +725,24 @@ async def desktop_voice_control() -> None:
     check(intent == "local_prompt_unclear" and not created,
           "while the prompt is open, other speech is asked to answer it (no task started)")
 
+    # Live: a crisp one-word answer is short + mid-confidence ("Allow.", 400 ms, 0.51).
+    await s.handle_json({"type": "local_prompt", "active": True, "text": "May I use Paint?"})
+    _r, intent = await s._route("Allow.", 0.51, "voice", 400)
+    check(intent == "local_prompt", "a short expected answer to Zoro's question isn't dropped as noise")
+    await s.handle_json({"type": "local_prompt", "active": True, "text": "May I use Teams?"})
+    _r, intent = await s._route("Yes.", 0.51, "voice", 400, overlapped=True)
+    check(intent == "ignored_echo",
+          "...but the same word overlapping Zoro's own voice is treated as echo (never self-approve)")
+    await s.handle_json({"type": "local_prompt", "active": False})
+    _r, intent = await s._route("Allow.", 0.51, "voice", 400)
+    check(intent != "local_prompt", "...and with no question open, a short 'allow' isn't an answer")
+    from app.voice.groq_audio import _echoes_prompt
+    hint = "Hey Zoro. Zoro, stop. Yes. No. Allow. Always allow. Deny. Pause. Resume."
+    check(_echoes_prompt("Hey Zoro. Zoro, stop. Yes. No.", hint)
+          and not any(_echoes_prompt(t, hint) for t in
+                      ("Yes.", "Always allow.", "Hey Zoro, stop.", "Hey Zoro, open Notepad")),
+          "Whisper echoing its vocabulary hint is discarded; real commands are not")
+
     reply, intent = await s._route("stop", 0.9, "voice", 500)
     check(intent == "cancel" and ("typed", "cancel") in ops, f"({intent}, {ops}) " +
           "'stop' cancels the task the user typed in the app")

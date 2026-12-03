@@ -363,7 +363,7 @@ class Engine:
         if exe:
             name = APP_NAMES.get(exe.lower(), exe.rsplit(".", 1)[0])
             await self.voice.control({"type": "local_prompt", "active": True,
-                                      "text": f"May I use {name}? Say allow, always allow, or deny."})
+                                      "text": f"May I use {name}? Say yes, always, or no."})
         else:
             await self.voice.control({"type": "local_prompt", "active": False})
 

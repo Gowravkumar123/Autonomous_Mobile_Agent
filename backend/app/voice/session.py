@@ -337,6 +337,11 @@ class VoiceSession:
             if speech_ms >= 1200:          # real speech we couldn't make out: ask
                 return ("Sorry, I didn't catch that. Could you say it again?", "unclear")
             return ("", "ignored_noise")
+        # Zoro just asked something and this is an expected one-word answer: a crisp
+        # "Allow." is short (live: 500 ms, confidence 0.51) — don't drop it as noise.
+        expecting = bool(self._local_prompt or self.pending.kind)
+        if expecting and any(rx.match(text) for rx in (YES, NO, ALLOW, ALWAYS, DENY, STOP)):
+            return None
         if speech_ms < 600 and conf < 0.6:
             return ("", "ignored_noise")
         return None
@@ -386,7 +391,7 @@ class VoiceSession:
                 await self._send({"type": "local_answer", "decision": decision})
                 return ({"always": "Okay, always allowed.", "once": "Okay, allowed.",
                          "deny": "Okay, not allowed."}[decision], "local_prompt")
-            return ("Please say allow, always allow, or deny.", "local_prompt_unclear")
+            return ("Please say yes, always, or no.", "local_prompt_unclear")
 
         p = self.pending
         if p.kind == "confirm_task":

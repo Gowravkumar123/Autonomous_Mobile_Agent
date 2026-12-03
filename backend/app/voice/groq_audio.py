@@ -37,6 +37,16 @@ async def tts(text: str) -> bytes | None:
         return None
 
 
+def _echoes_prompt(text: str, prompt: str) -> bool:
+    """True when the transcript is the STT prompt repeated: 2+ of its sentences, verbatim
+    (whole sentences — "Hey Zoro, open Notepad" or "Always allow." are real speech)."""
+    import re as _re
+    norm = lambda x: " ".join(_re.sub(r"[^a-z ]", " ", x.lower()).split())  # noqa: E731
+    split = lambda x: [norm(p) for p in _re.split(r"[.!?]", x) if norm(p)]   # noqa: E731
+    hint = set(split(prompt))
+    return sum(1 for sent in split(text) if sent in hint) >= 2
+
+
 async def stt_detailed(audio: bytes, filename: str = "audio.wav",
                        language: str = "") -> tuple[str, float]:
     """Transcribe with a confidence in [0,1] (from Whisper's segment no_speech_prob and
@@ -50,6 +60,9 @@ async def stt_detailed(audio: bytes, filename: str = "audio.wav",
     data = {"model": s.groq_stt_model, "response_format": "verbose_json", "temperature": "0"}
     if language:
         data["language"] = language
+    if s.voice_stt_prompt:
+        # Bias Whisper toward Zoro's own words. Live: a lone "Allow." came back "Hello.".
+        data["prompt"] = s.voice_stt_prompt
     try:
         async with httpx.AsyncClient(timeout=30) as c:
             r = await c.post(STT_URL, headers=headers, files=files, data=data)
@@ -59,6 +72,11 @@ async def stt_detailed(audio: bytes, filename: str = "audio.wav",
         log.warning("Groq STT failed: %s", e)
         return "", 0.0
     import math
+    if s.voice_stt_prompt and _echoes_prompt(body.get("text") or "", s.voice_stt_prompt):
+        # Whisper can "hear" its prompt in near-silence — never act on that (a phantom
+        # "Yes" could approve a step).
+        log.info("STT discarded: the transcript is the vocabulary hint echoed back")
+        return "", 0.0
     segs = body.get("segments") or []
     if not segs:
         text = (body.get("text") or "").strip()

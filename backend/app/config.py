@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     groq_tts_model: str = "canopylabs/orpheus-v1-english"   # playai-tts was decommissioned
     groq_tts_voice: str = "troy"        # orpheus: autumn diana hannah austin daniel troy
     groq_stt_model: str = "whisper-large-v3"
+    # Vocabulary hint for Whisper (names + voice commands it must not mishear).
+    voice_stt_prompt: str = "Hey Zoro. Zoro, stop. Yes. No. Allow. Always allow. Deny. Pause. Resume."
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
     # Gemini is OFF by default — its free tier is too slow for the per-step loop. Set
