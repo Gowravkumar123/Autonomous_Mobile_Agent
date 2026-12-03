@@ -152,6 +152,9 @@ async def main(wavs: Path) -> None:
             if screen.activity.startswith("Open apps"):
                 return AgentAction(type=ActionType.OPEN_APP, text=TITLE,
                                    thought="Switch to the CineTest window.")
+            # Alternate harmless steps so Zoro's own loop guard doesn't end the task first.
+            if len(task.history) % 2:
+                return AgentAction(type=ActionType.SCROLL, direction="down", thought="Look around.")
             return AgentAction(type=ActionType.WAIT, seconds=2, thought="Waiting.")
         c._decide = decide
 

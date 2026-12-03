@@ -58,9 +58,29 @@
         while (ms > PREROLL_MS + 100 && preroll.length > 1) { ms -= preroll[0].length / 16; preroll.shift(); }
         if (rec) rec.feed(f32);
       } else if (state === 'live') {
+        if (zoroSpeaking()) {
+          // Half-duplex while Zoro talks: its own voice from the speakers reached the
+          // server as "speech" and cut it off mid-sentence (live: "Chris." -> echo, plus
+          // "Thank you." phantoms). The mic is NOT streamed now; "Hey Zoro" (recognised
+          // locally) or Ctrl+Alt+Z interrupts instead.
+          if (rec) rec.feed(f32);
+          pending = new Int16Array(0);
+          return;
+        }
         if (dbfs(f32) > SPEECH_DBFS) lastActivity = Date.now();
         sendPcm(f32);
       }
+    }
+
+    const ECHO_TAIL_MS = 400;           // room reverb after Zoro's last word
+    function zoroSpeaking() { return speaking || Date.now() < playUntil + ECHO_TAIL_MS; }
+
+    function interrupt() {
+      stopPlayback();
+      link.sendJson({ type: 'voice_ctl', msg: { type: 'interrupt' } });
+      lastActivity = Date.now();
+      link.status('live', 'Listening…');
+      if (rec) rec.reset();
     }
 
     function sendPcm(f32) {
@@ -85,7 +105,10 @@
     window.addEventListener('message', (e) => {
       if (!frame || e.source !== frame.contentWindow) return;
       const m = e.data || {};
-      if (m.type === 'woke' && state === 'wake' && WAKE.test(m.text || '')) goLive('wake');
+      if (m.type === 'woke' && WAKE.test(m.text || '')) {
+        if (state === 'wake') goLive('wake');
+        else if (state === 'live' && zoroSpeaking()) interrupt();     // "Hey Zoro" barges in
+      }
       if (m.type === 'ready' && frameReady) { frameReady(); frameReady = null; }
       if (m.type === 'error') {
         if (frameFail) { frameFail(new Error(m.message)); frameFail = null; }
@@ -166,7 +189,12 @@
       else { state = 'off'; closeMic(); link.status('off', ''); }
     }
 
-    function talk() { if (state === 'live') endLive(); else goLive('key'); }
+    // Ctrl+Alt+Z / Talk: start; while Zoro speaks, interrupt it; otherwise end the talk.
+    function talk() {
+      if (state !== 'live') return goLive('key');
+      if (zoroSpeaking()) return interrupt();
+      endLive();
+    }
 
     // ---------------------------------------------------------------- Zoro speaking
     function playFrame(buf) {

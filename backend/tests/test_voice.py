@@ -743,6 +743,23 @@ async def desktop_voice_control() -> None:
                       ("Yes.", "Always allow.", "Hey Zoro, stop.", "Hey Zoro, open Notepad")),
           "Whisper echoing its vocabulary hint is discarded; real commands are not")
 
+    # Live: the weather answer was delivered (waiting only for Worked / Didn't work) and
+    # every new request got "I'm still working on: weather".
+    answered = _FakeTask("WAITING_FOR_USER")
+    answered.reported_done, answered.summary = True, "[UNVERIFIED] 23 °C, mostly cloudy"
+    answered.owner = answered.device_id = "desktop-me"
+    tasks["weather"] = answered
+    s.task_id = "weather"
+    _r, intent = await s._route("Zoro, can you play a video song?", 0.72, "voice", 2100)
+    check(intent != "busy" and created == ["can you play a video song?"] or
+          created and "video song" in created[-1],
+          f"an answered task doesn't block the next request ({intent}, {created})")
+    from app.voice.session import _humanize
+    check(_humanize("tap #16 'Search' -> no visible change") == "clicking Search"
+          and _humanize("enter") == "submitting it",
+          "spoken progress is plain words ('clicking Search', not 'tap #16')")
+    s.task_id = "typed"
+
     reply, intent = await s._route("stop", 0.9, "voice", 500)
     check(intent == "cancel" and ("typed", "cancel") in ops, f"({intent}, {ops}) " +
           "'stop' cancels the task the user typed in the app")

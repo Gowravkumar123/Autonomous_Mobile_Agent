@@ -114,6 +114,36 @@ class Pending:
     text: str = ""                       # confirm_task: what we'd start
 
 
+def _answered(task) -> bool:
+    """The agent reported its result and only the user's confirmation is pending."""
+    return (getattr(task.state, "value", task.state) == "WAITING_FOR_USER"
+            and bool(getattr(task, "reported_done", False)))
+
+
+_SAY = re.compile(r"#\d+\s*|\s*->.*$")
+
+
+def _humanize(label: str) -> str:
+    """'tap #16 'Search'' -> 'clicking Search' (live: Zoro said "Still on it — enter.")."""
+    t = _SAY.sub("", label or "").strip()
+    quoted = re.findall(r"'([^']{1,40})'", t)
+    what = quoted[-1] if quoted else ""
+    verb = t.split(" ", 1)[0].lower() if t else ""
+    if verb in ("tap", "tap_xy", "double-tap", "double_tap"):
+        return f"clicking {what}" if what else "clicking on the page"
+    if verb == "type":
+        return f"typing {quoted[0]}" if quoted else "typing"
+    if verb == "enter":
+        return "submitting it"
+    if verb in ("scroll", "swipe"):
+        return "scrolling the page"
+    if verb == "open":
+        return "opening " + (t.split("app", 1)[-1].strip() or "the app")
+    if verb == "wait":
+        return "waiting for the page to load"
+    return _short(t, 50) or "working"
+
+
 class VoiceSession:
     def __init__(self, session_id: str, owner: str, backend: Backend,
                  cfg: VoiceConfig | None = None):
@@ -378,7 +408,10 @@ class VoiceSession:
                     or time.monotonic() < self._explicit_until)
         task = await self.b.lookup(self.task_id) if self.task_id else None
         state = task.state.value if task is not None else ""
-        active = task is not None and state not in TERMINAL
+        # A task that already delivered its answer and only waits for "Worked / Didn't work"
+        # is finished for the conversation. Live: every new request got "I'm still working
+        # on: <weather>" after the weather answer had been given.
+        active = task is not None and state not in TERMINAL and not _answered(task)
 
         if self._local_prompt and STOP.match(text):
             self._local_prompt = ""            # "stop" ends the whole task (handled below);
@@ -474,7 +507,7 @@ class VoiceSession:
         if task is None:
             return "Nothing is running right now. What would you like me to do?"
         st = task.state.value
-        if st in TERMINAL:
+        if st in TERMINAL or _answered(task):
             return _clean_summary(task.summary or task.error or st.lower())
         last = task.history[-1] if task.history else "getting started"
         return f"Still working on {task.goal or task.prompt}. Last step: {last}."
@@ -547,7 +580,7 @@ class VoiceSession:
             now = time.monotonic()
             if now - self._last_progress >= self.cfg.progress_every_s:
                 self._last_progress = now
-                return f"Still on it — {_short(detail, 60)}."
+                return f"Still on it — {_humanize(detail)}."
         return ""
 
     # ------------------------------------------------------------------ #
