@@ -115,9 +115,12 @@ class Pending:
 
 
 def _answered(task) -> bool:
-    """The agent reported its result and only the user's confirmation is pending."""
-    return (getattr(task.state, "value", task.state) == "WAITING_FOR_USER"
-            and bool(getattr(task, "reported_done", False)))
+    """The task has stopped with something for the user (its answer, or "I stopped: …") and
+    only waits for them to look / confirm — it isn't running and mustn't block a new
+    request. A question or approval waiting for an answer is handled before this."""
+    if getattr(task.state, "value", task.state) != "WAITING_FOR_USER":
+        return False
+    return bool(getattr(task, "reported_done", False) or (getattr(task, "summary", "") or "").strip())
 
 
 _SAY = re.compile(r"#\d+\s*|\s*->.*$")
@@ -174,6 +177,10 @@ class VoiceSession:
         # A prompt shown by the CLIENT app (e.g. desktop "Allow Zoro to use Chrome?"): the
         # next allow/deny answer goes back to the client instead of becoming a task.
         self._local_prompt = ""
+        # Desktop: the client streams ONLY after "Hey Zoro" / the Talk key and stops when
+        # the talk goes quiet, so everything said meanwhile is addressed to Zoro (no name
+        # needed). Live: "Stop it." was ignored as "not addressed".
+        self._engaged = False
 
     # ------------------------------------------------------------------ #
     # lifecycle
@@ -192,6 +199,7 @@ class VoiceSession:
         if self.transport is transport:
             self.transport = None
             self._streaming = False
+            self._engaged = False
 
     async def start(self) -> None:
         self._events_q = self.b.subscribe()
@@ -274,6 +282,8 @@ class VoiceSession:
             await self.barge_in()
         elif t == "mode" and msg.get("mode") in ("duplex", "ptt"):
             self.cfg.mode = msg["mode"]
+        elif t == "engaged":
+            self._engaged = bool(msg.get("on"))
         elif t == "local_prompt":
             text = str(msg.get("text", ""))[:200] if msg.get("active") else ""
             fresh = text and text != self._local_prompt
@@ -387,6 +397,7 @@ class VoiceSession:
                      overlapped: bool = False, addressed: bool = False) -> tuple[str, str]:
         if not text:
             return ("Sorry, I didn't catch that. Could you say it again, or type it?", "unclear")
+        addressed = addressed or self._engaged
         named = False
         if source == "voice":
             gated = self._noise_gate(text, conf, speech_ms, overlapped)

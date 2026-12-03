@@ -100,7 +100,7 @@ class VoiceRelay:
     async def control(self, msg: dict) -> None:
         """playback / interrupt / ptt / text / local_prompt / follow -> the voice session."""
         if self.ws is None or msg.get("type") not in ("playback", "interrupt", "ptt", "text",
-                                                          "local_prompt", "follow"):
+                                                          "local_prompt", "follow", "engaged"):
             return
         try:
             await self.ws.send(json.dumps(msg))

@@ -352,6 +352,8 @@ class Engine:
         and answer an open permission prompt by voice."""
         if self.voice is None:
             return
+        # The window streams only after "Hey Zoro" / Talk: everything said is for Zoro.
+        await self.voice.control({"type": "engaged", "on": True})
         if self.task_id and self.task_state not in TERMINAL:
             await self.voice.control({"type": "follow", "task_id": self.task_id})
         await self._voice_prompt()

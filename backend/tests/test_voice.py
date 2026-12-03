@@ -765,7 +765,57 @@ async def desktop_voice_control() -> None:
           "'stop' cancels the task the user typed in the app")
 
 
+async def desktop_engaged_replay() -> None:
+    """Replay of the live desktop session (2026-12-03): un-named speech during a desktop
+    conversation was ignored ("Stop it." -> ignored_unaddressed) and a parked task blocked
+    every new request ("I'm still working on: weather")."""
+    from app.voice.session import Backend, VoiceSession
+    weather = _FakeTask("WAITING_FOR_USER")
+    weather.summary = "[UNVERIFIED] I stopped: I repeated the same step (wait)."
+    weather.owner = weather.device_id = "desktop-me"
+    running = _FakeTask("RUNNING")
+    running.owner = running.device_id = "desktop-me"
+    tasks = {"weather": weather, "run": running}
+    ops, created = [], []
+
+    async def lookup(tid):
+        return tasks.get(tid)
+
+    async def ctl(task_id, op, **a):
+        ops.append((task_id, op))
+        return True
+
+    async def create(text):
+        created.append(text)
+        return "run"
+    q: asyncio.Queue = asyncio.Queue()
+    b = Backend(create_task=create, lookup=lookup, ctl=ctl, subscribe=lambda: q,
+                unsubscribe=lambda _q: None, stt=fake_stt, tts=fake_tts)
+    s = VoiceSession("desk-desktop-me", "desktop-me", b)
+
+    class T:
+        async def send_json(self, m): ...
+        async def send_audio(self, f): ...
+    s.transport = T()
+    await s.handle_json({"type": "engaged", "on": True})
+    s.task_id = "weather"
+    noise = [(await s._route(t, c, "voice", ms))[1] for t, c, ms in
+             [("Thank you.", 0.136, 620), ("You too.", 0.565, 400), ("come on", 0.132, 340)]]
+    check(all(i.startswith("ignored") for i in noise) and not created,
+          f"engaged: room noise is still ignored ({noise})")
+    _r, intent = await s._route("Can you play the trending video song in YouTube now?",
+                                0.776, "voice", 3200)
+    check(intent == "new_task" and created and "YouTube" in created[0],
+          f"engaged + a parked task: the request starts a new task ({intent})")
+    _r, intent = await s._route("Stop it.", 0.624, "voice", 780)
+    check(intent == "cancel" and ("run", "cancel") in ops,
+          f"engaged: 'Stop it.' (no name) stops the running task ({intent})")
+    s.detach(s.transport)
+    check(not s._engaged, "...engagement ends when the desktop stream closes")
+
+
 async def main() -> None:
+    await desktop_engaged_replay()
     await desktop_voice_control()
     unit_audio()
     await live_regression()
