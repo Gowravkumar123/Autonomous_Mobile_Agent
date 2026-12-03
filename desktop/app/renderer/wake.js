@@ -5,16 +5,23 @@
 // Replies: {type:'ready'} | {type:'woke', text} | {type:'error', message}
 'use strict';
 (function () {
-  const WAKE = /\b(hey\s+)?zoro\b/;
-  let model = null, rec = null;
+  // The small offline model has no word "Zoro"; "zorro" is in its vocabulary and sounds the
+  // same. Tested in the app: "Hey Zoro (what is the status)" -> "hey zorro"; "Hello there,
+  // how are you doing today" -> "hey [unk]" (no wake). The full "hey zorro" is required.
+  const WAKE = /\bhey zorro\b/;
+  const GRAMMAR = ['hey zorro', 'zorro', '[unk]'];
+  let model = null, rec = null, debug = false, grammar = true;
 
   function reply(m) { window.parent.postMessage(m, '*'); }
 
   function newRecognizer() {
     if (rec) { try { rec.remove(); } catch {} }
-    rec = new model.KaldiRecognizer(16000, JSON.stringify(['hey zoro', 'zoro', '[unk]']));
+    rec = grammar
+      ? new model.KaldiRecognizer(16000, JSON.stringify(Array.isArray(grammar) ? grammar : GRAMMAR))
+      : new model.KaldiRecognizer(16000);
     let fired = false;
     const check = (text) => {
+      if (debug && text) reply({ type: 'heard', text });
       if (!fired && WAKE.test(text || '')) { fired = true; reply({ type: 'woke', text }); }
     };
     rec.on('partialresult', (m) => check(m.result && m.result.partial));
@@ -33,6 +40,10 @@
       } else if (m.type === 'audio' && rec && m.data instanceof Float32Array) {
         rec.acceptWaveformFloat(m.data, 16000);
       } else if (m.type === 'reset' && model) {
+        newRecognizer();
+      } else if (m.type === 'debug' && model) {        // diagnostics: report raw results
+        debug = !!m.on;
+        grammar = Array.isArray(m.grammar) ? m.grammar.slice(0, 20).map(String) : m.grammar !== false;
         newRecognizer();
       }
     } catch (err) {

@@ -207,7 +207,9 @@ function setupVoice() {
     if (!file || !fs.existsSync(file)) return new Response('not found', { status: 404 });
     const res = await net.fetch(require('url').pathToFileURL(file).toString());
     return new Response(res.body, { headers: { 'content-type': type,
-                                              'access-control-allow-origin': '*' } });
+                                              'access-control-allow-origin': '*',
+                                              // app updates must take effect (no stale frame code)
+                                              'cache-control': 'no-store' } });
   });
   // Microphone: only for Zoro's own window, and audio only (never camera / screen).
   const ok = (wc, perm, details) => wc === (win && win.webContents) && perm === 'media' &&

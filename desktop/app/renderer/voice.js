@@ -13,7 +13,7 @@
   const PREROLL_MS = 1500;            // send the words said just before the wake was spotted
   const IDLE_MS = 20000;              // quiet this long (nobody speaking, Zoro silent) -> end
   const SPEECH_DBFS = -45;            // local "someone is talking" level (keeps live open)
-  const WAKE = /\b(hey\s+)?zoro\b/;
+  const WAKE = /\bhey zorr?o\b/;      // the offline model hears "Hey Zoro" as "hey zorro"
 
   window.createZoroVoice = function createZoroVoice(link) {
     // link: { sendJson(obj), sendBinary(ArrayBuffer), status(state, text), caption(who, text) }
