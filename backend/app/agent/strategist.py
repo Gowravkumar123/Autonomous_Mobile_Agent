@@ -169,6 +169,22 @@ async def research(task: Task, llm) -> str:
     return guide
 
 
+_QUICK = re.compile(
+    r"\b(weather|temperature|forecast|rain|play|youtube|song|songs|music|video|news|"
+    r"search|google|look up|what is|what's|who is|open (the )?(website|site|app)|"
+    r"open (chrome|edge|notepad|paint|youtube|whatsapp|spotify))\b", re.I)
+_NOT_QUICK = re.compile(
+    r"\b(canva|design|card|poster|flyer|invitation|book|booking|ticket|form|fill|edit|"
+    r"document|presentation|spreadsheet|email|mail)\b", re.I)
+
+
+def is_quick(prompt: str) -> bool:
+    """An everyday request the quick tools/links handle in 1-3 steps — research (a web
+    search + page read + a thinking call, ~5 s) would only add delay."""
+    p = prompt or ""
+    return len(p.split()) <= 18 and bool(_QUICK.search(p)) and not _NOT_QUICK.search(p)
+
+
 async def _matching_playbooks(task: Task, llm, cands: list) -> list:
     """Embedding similarity alone is too loose (live: a 'latest Python release' playbook
     was used for 'Iceland's population on Wikipedia' — both just 'browse in Chrome'), so
@@ -199,6 +215,8 @@ async def prepare_guide(task: Task, llm, memory, owner: str, enabled: bool = Tru
     ui_run = task.executor in ("desktop", "mobile", "browser")
     if task.memory_only or (task.executor_hint == "api" and not ui_run):
         return
+    if is_quick(task.prompt):
+        return          # weather / play a song / search / open a site: tools do it, no how-to
     used: list = []
     if memory is not None and hasattr(memory, "search_kind"):
         try:

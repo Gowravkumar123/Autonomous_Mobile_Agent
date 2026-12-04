@@ -94,10 +94,23 @@ async def research_and_playbooks() -> None:
         # "Tools could do it" is only a hint: a desktop run still researches; a real
         # tools-only task doesn't.
         llm.calls.clear()
-        ta = task(prompt="what's the latest python release", goal="latest Python release",
-                  app_hint="", executor_hint="api")
+        ta = task(prompt="find the python 3.15 release notes and list the new features",
+                  goal="Python 3.15 release notes", app_hint="", executor_hint="api")
         await strategist.prepare_guide(ta, llm, MemoryManager(), "desktop-y")
         check(llm.calls == ["research"] and ta.guide, "api hint + desktop run -> still researches")
+        llm.calls.clear()
+
+        # Everyday requests take the quick path: no research delay.
+        tq = task(prompt="Can you play trending video song in YouTube?", goal="play a song",
+                  app_hint="YouTube")
+        await strategist.prepare_guide(tq, llm, MemoryManager(), "desktop-q")
+        check(llm.calls == [] and not tq.guide, "quick request (play a song) -> no research delay")
+        check(all(strategist.is_quick(p) for p in (
+                  "What is the weather in Hyderabad?", "open notepad",
+                  "Can you open Chrome and search for any active IPOs in India?"))
+              and not any(strategist.is_quick(p) for p in (
+                  "design a Canva template saying Happy Married Life", "book two movie tickets")),
+              "quick vs. real work: weather/search/open/play quick; Canva/booking researched")
         llm.calls.clear()
         tb = task(prompt="what's the latest python release", goal="latest Python release",
                   app_hint="", executor_hint="api", executor="", device_id="", owner="u")

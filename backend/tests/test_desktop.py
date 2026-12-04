@@ -508,7 +508,29 @@ def unit_xy_click_guard() -> None:
     check(d._xy_click(W(), 1.5, 0.5)["ok"] is False, "...and off-window coordinates are refused")
 
 
+def unit_open_url() -> None:
+    """Quick path: open_app with a URL opens it in a NEW browser window (YouTube video,
+    search page, site). Only plain http(s) URLs — never extra command-line arguments."""
+    import onepiece_desktop.uia as uia
+    d = uia.WindowsDesktop.__new__(uia.WindowsDesktop)
+    d.apps = {"chrome": '"C:\\\\Chrome\\\\chrome.exe" --profile-directory="Profile 1" --new-window about:blank'}
+    d._launched, launched = {}, []
+    d._launch = lambda key, name, cmd="": launched.append((key, cmd)) or {"ok": True}
+    url = "https://www.youtube.com/watch?v=abc123&t=5"
+    check(d._open_app(url)["ok"] and launched[0][0] == "chrome"
+          and launched[0][1].endswith(f'--new-window "{url}"') and "about:blank" not in launched[0][1],
+          "a URL opens in a new Zoro browser window, in the chosen profile")
+    for bad in ('https://x.com/" --remote-debugging-port=1', "file:///C:/Windows/system.ini",
+                "https://x.com/a b"):
+        launched.clear()
+        r = d._open_app(bad)
+        check(not launched, f"unsafe/odd URL is not launched as a URL ({bad[:30]})")
+    d._windows = lambda: []
+    check(d.app_for_open(url) == "chrome.exe", "...and the permission asked is the browser's")
+
+
 async def main() -> None:
+    unit_open_url()
     unit_xy_click_guard()
     unit_safety()
     unit_open_app()

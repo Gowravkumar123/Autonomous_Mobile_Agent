@@ -521,7 +521,11 @@ def build_react_graph(controller):
                                "answered from tool results" if verified
                                else "model reported done without a successful tool result")
                 return {"status": "done" if verified else "waiting"}
-            verified = is_success(screen, skill, task)
+            # An answer that came straight from successful tool calls (weather, search) with
+            # no UI work is backed by real data — verified, like the API executor's.
+            tool_only = bool(task.history) and all(h.startswith("call ") for h in task.history)
+            verified = is_success(screen, skill, task) or (
+                tool_only and any(r.get("ok") for r in task.tool_results))
             # Live, the model put the movie list in `thought` and left `text` empty.
             answer = (action.text or action.thought or "").strip()
             # The model's answer IS the result for information goals ("which movies are

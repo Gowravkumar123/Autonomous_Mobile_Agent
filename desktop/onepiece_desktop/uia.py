@@ -300,9 +300,14 @@ class WindowsDesktop:
             return "", ""
         return exe_of_pid(win.ProcessId), (win.Name or "")[:120]
 
+    def _browser_key(self) -> str | None:
+        return next((k for k in ("chrome", "edge") if k in self.apps), None)
+
     def app_for_open(self, name: str) -> str:
         """The exe an open_app(name) would end up in ("" if unknown)."""
         q = name.strip().lower()
+        if _web_url(name):                       # a URL opens in the browser
+            q = self._browser_key() or q
         key = self._app_key(q)
         if key is not None:
             hw = self._launched.get(key)
@@ -893,6 +898,16 @@ class WindowsDesktop:
         q = name.strip().lower()
         if not q:
             return {"ok": False, "error": "open_app needs an app or window name"}
+        url = _web_url(name)
+        if url:
+            # Quick path: open a page directly (a YouTube video, a search, a site) instead
+            # of clicking through the browser. Always a NEW Zoro browser window, in the
+            # user's chosen profile — never one of the user's own windows.
+            key = self._browser_key()
+            if key is None:
+                return {"ok": False, "error": "no browser (Chrome / Edge) is configured"}
+            cmd = self.apps[key].replace(" about:blank", "")
+            return self._launch(key, name, cmd=f'{cmd} "{url}"')
         key = self._app_key(q)
         if key is not None:
             hw = self._launched.get(key)
@@ -915,8 +930,8 @@ class WindowsDesktop:
         return {"ok": False, "error": f"no open window matches '{name}', and it is not a "
                                       f"configured app ({', '.join(sorted(self.apps)) or 'none'})"}
 
-    def _launch(self, key: str, name: str) -> dict:
-        cmd = self.apps[key]
+    def _launch(self, key: str, name: str, cmd: str = "") -> dict:
+        cmd = cmd or self.apps[key]
         before = {w.NativeWindowHandle for w in self._windows()}
         subprocess.Popen(cmd, shell=False)
         for _ in range(40):
@@ -928,6 +943,16 @@ class WindowsDesktop:
                     self._launched[key] = w.NativeWindowHandle
                     return {"ok": True}
         return {"ok": False, "error": f"launched {name} but no allowlisted window appeared"}
+
+
+_URL_RE = re.compile(r"^https?://[^\s\"'<>^|]{3,1900}$", re.I)
+
+
+def _web_url(name: str) -> str:
+    """An http(s) URL safe to hand to the browser's command line ('' otherwise): no spaces,
+    quotes or shell metacharacters, so it can never become extra arguments."""
+    u = (name or "").strip()
+    return u if _URL_RE.match(u) else ""
 
 
 def _rect(c) -> list[int]:

@@ -704,7 +704,8 @@ class AgentController:
         # Tool catalog costs prompt tokens every step: always for the API executor, and for
         # UI tasks only when enabled (TOOLS_IN_UI_TASKS) — keeps phone/browser prompts lean.
         catalog = ""
-        if self.tools is not None and (task.executor == "api" or s.tools_in_ui_tasks):
+        # Desktop: always — the quick tools (weather, search, YouTube) replace long click paths.
+        if self.tools is not None and (task.executor in ("api", "desktop") or s.tools_in_ui_tasks):
             catalog = self.tools.catalog()
         user = build_action_user(task.goal, task.facts, plan_summary,
                                  task.history[task.summarized_upto:], screen,

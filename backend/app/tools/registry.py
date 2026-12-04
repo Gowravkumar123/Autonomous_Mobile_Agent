@@ -100,7 +100,8 @@ class ToolRegistry:
     async def start(self) -> None:
         if self.use_builtins:
             from .builtins import builtin_specs
-            for spec in builtin_specs(self.allow_private_fetch):
+            from .quick import quick_specs
+            for spec in builtin_specs(self.allow_private_fetch) + quick_specs():
                 self._tools[spec.name] = spec
         await self._connect_all()
 

@@ -131,7 +131,11 @@ async def make_plan(task: Task, llm: LLMRouter) -> None:
     s = get_settings()
     skill = registry.get(task.skill)
     try:
-        think = getattr(llm, "complete_json_think", None) or llm.complete_json_fast
+        from .strategist import is_quick
+        # Real work gets HIGH reasoning effort; an everyday quick request (weather, play a
+        # song, search) doesn't need it — the fast plan saves seconds the user feels.
+        think = (llm.complete_json_fast if is_quick(task.prompt) else
+                 getattr(llm, "complete_json_think", None) or llm.complete_json_fast)
         data = await think(                       # planning gets HIGH reasoning effort
             PLAN_SYSTEM, build_plan_user(task.goal, task.facts, skill.playbook,
                                          task.memory_context, task.guide),
