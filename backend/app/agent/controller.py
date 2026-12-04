@@ -231,7 +231,8 @@ class AgentController:
         task.goal, task.skill = task.goal or task.prompt, task.skill or "generic"
         task.plan = {"weather": ["Get the weather with weather.current"],
                      "play": ["Find it with youtube.search", "Open the top video"],
-                     "open_url": [f"Open {cmd.arg}"], "open_app": [f"Open {cmd.arg}"]}[cmd.kind]
+                     "open_url": [f"Open {cmd.arg}"], "open_app": [f"Open {cmd.arg}"],
+                     "ask": ["Search with web.search", "Answer from the results"]}[cmd.kind]
         task.log("note", f"fast lane: {cmd.kind} {cmd.arg!r}")
         audit(task.id, "fast_lane", cmd.kind, arg=cmd.arg)
         task.set_state(TaskState.RUNNING)
@@ -267,6 +268,26 @@ class AgentController:
         if cmd.kind == "weather":
             res = await tool("weather.current", {"location": cmd.arg})
             return finish(res.text) if res is not None and res.ok else hand_over("weather lookup failed")
+        if cmd.kind == "ask":
+            # One search + ONE fast model call that answers only from the results.
+            res = await tool("web.search", {"query": cmd.arg, "max_results": 6})
+            if res is None or not res.ok:
+                return hand_over("web search failed")
+            from ..llm.prompts import ANSWER_SYSTEM
+            import datetime as _dt
+            try:
+                data = await self.llm.complete_json_fast(
+                    ANSWER_SYSTEM, f"TODAY: {_dt.date.today().isoformat()}\nQUESTION: "
+                    f"{task.prompt}\nSEARCH RESULTS:\n{(res.text or '')[:4000]}",
+                    temperature=0.1, max_tokens=600)
+            except Exception as e:                       # noqa: BLE001
+                return hand_over(f"answer step failed ({type(e).__name__})")
+            answer = str(data.get("answer") or "").strip()
+            if not data.get("found") or not answer:
+                return hand_over("the search results didn't clearly answer it")
+            from urllib.parse import urlparse
+            host = (urlparse(str(data.get("source") or "")).hostname or "").removeprefix("www.")
+            return finish(answer + (f" (source: {host})" if host else ""))
 
         await self._select_executor(task)
         if task.state in TERMINAL:

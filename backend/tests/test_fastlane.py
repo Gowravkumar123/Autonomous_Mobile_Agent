@@ -89,6 +89,9 @@ async def make(refuse: str = ""):
             return ToolResult(True, "1. Song — https://www.youtube.com/watch?v=abc123",
                               [{"title": "Yeshanagula | The Paradise",
                                 "url": "https://www.youtube.com/watch?v=abc123"}])
+        if spec.name == "web.search":
+            return ToolResult(True, "1. Canberra - Wikipedia — https://en.wikipedia.org/wiki/"
+                                    "Canberra\n   Canberra is the capital city of Australia.", [])
         if spec.name == "weather.current":
             return ToolResult(True, "Hyderabad, Telangana, India: overcast, 26.3 °C.", {})
         return ToolResult(False, error="unexpected")
@@ -151,7 +154,57 @@ async def controller_fast_lane() -> None:
           "anything else goes to the full agent untouched")
 
 
+async def questions() -> None:
+    """Plain questions: one web search + ONE fast model call; no answer -> full agent."""
+    for p, q in (("What is the capital of Australia?", "What is the capital of Australia"),
+                 ("search for the latest ISRO news", "the latest ISRO news"),
+                 ("tell me about the Chandrayaan 4 mission",
+                  "tell me about the Chandrayaan 4 mission")):
+        c = parse(p)
+        check(c is not None and c.kind == "ask" and c.arg == q, f"question: {p!r}")
+    for p in ("What is on my screen?", "Did I get any emails?", "what is the weather",
+              "what time is it", "Tell me my schedule"):
+        check(parse(p) is None, f"not a web question: {p!r}")
+
+    c, dev, calls, llm = await make()
+    asked: list[str] = []
+
+    async def answer(system, user, **kw):
+        asked.append(user)
+        return {"answer": "Canberra is the capital of Australia.",
+                "source": "https://en.wikipedia.org/wiki/Canberra", "found": True}
+    c.llm.complete_json_fast = answer
+    t = Task(prompt="What is the capital of Australia?", executor="desktop",
+             device_id="desktop-fl", owner="desktop-fl")
+    c.store.create(t)
+    await asyncio.wait_for(c.run_task(t), 20)
+    check(t.state == TaskState.COMPLETED and len(asked) == 1 and not dev.acts
+          and t.summary == "[OK] Canberra is the capital of Australia. (source: en.wikipedia.org)",
+          f"question: 1 search + 1 answer call, spoken-friendly ({t.summary})")
+    check("TODAY:" in asked[0] and "SEARCH RESULTS" in asked[0],
+          "...the answer call gets today's date (old news is not 'latest')")
+
+    c, dev, calls, llm = await make()
+    planned: list[str] = []
+
+    async def no_answer(system, user, **kw):
+        return {"answer": "", "source": "", "found": False}
+    c.llm.complete_json_fast = no_answer
+
+    async def plan(task):
+        planned.append(task.prompt)
+        task.set_state(TaskState.FAILED, "stop here (test)")
+    c._plan_phase = plan
+    t = Task(prompt="Who won yesterday's IPL match?", executor="desktop",
+             device_id="desktop-fl", owner="desktop-fl")
+    c.store.create(t)
+    await asyncio.wait_for(c.run_task(t), 20)
+    check(planned == ["Who won yesterday's IPL match?"],
+          "no clear (dated) answer in the results -> the full agent takes over, no guess")
+
+
 async def main() -> None:
+    await questions()
     unit_parse()
     await controller_fast_lane()
     print(f"\nFAST LANE PASS  ({PASS} checks)")

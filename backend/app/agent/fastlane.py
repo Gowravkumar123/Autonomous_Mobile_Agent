@@ -49,9 +49,34 @@ APPS = {"notepad": "notepad", "paint": "paint", "ms paint": "paint", "chrome": "
 _NOT_MEDIA = re.compile(r"\b(spotify|game|games|chess|playlist on|netflix|prime|hotstar)\b", re.I)
 
 
+# A plain question about the world -> one web search + one short answer.
+_QUESTION = re.compile(
+    r"^(?:who|whom|whose|what|what's|whats|when|where|which|why|how (?:many|much|old|tall|"
+    r"far|long|big|high|fast)|is|are|was|were|does|did|do|tell me(?: about)?|"
+    r"(?:search|google|look up|find out)(?: the web| online)?(?: for| about)?)\b", re.I)
+_SEARCH_VERB = re.compile(
+    r"^(?:search|google|look up|find out)(?: the web| online)?(?: for| about)?\s+", re.I)
+# ...but not about the user's own stuff or the screen, and nothing that DOES something.
+_LOCAL = re.compile(
+    r"\b(my|mine|me|i|i'm|i've|screen|desktop|pc|computer|laptop|window|file|files|folder|"
+    r"document|email|emails|mail|inbox|whatsapp|message|messages|chat|canva|open|click|type|"
+    r"install|download|upload|send|book|order|buy|pay|delete|remind|reminder|alarm|timer|"
+    r"time is it|date today|today's date|this|these|here)\b", re.I)
+
+
+def _question(t: str, original: str) -> str:
+    body = re.sub(r"^tell me(?: about)?\s+", "", t, flags=re.I)
+    if len(t.split()) < 3 or _LOCAL.search(body) or \
+            re.search(r"\b(weather|temperature|forecast)\b", t, re.I):
+        return ""          # weather without a place: the full agent asks where
+    if _QUESTION.match(t) or (original or "").strip().endswith("?"):
+        return _SEARCH_VERB.sub("", t).strip() or ""
+    return ""
+
+
 @dataclass
 class Command:
-    kind: str            # weather | play | open_url | open_app
+    kind: str            # weather | play | open_url | open_app | ask
     arg: str             # place | query | url | app name
     needs_device: bool
 
@@ -78,6 +103,10 @@ def parse(prompt: str) -> Optional[Command]:
         q = re.sub(r"^(?:me\s+|some\s+|a\s+|the\s+)+", "", m["q"].strip(), flags=re.I)
         return Command("play", q, needs_device=True) if len(q) >= 2 else None
     m = _OPEN.match(t)
+    if m is None:
+        q = _question(t, prompt)
+        if q:
+            return Command("ask", q, needs_device=False)
     if m:
         raw = re.sub(r"\s+(?:website|site|web ?page|app|application)$", "", m["what"].strip(),
                      flags=re.I)
