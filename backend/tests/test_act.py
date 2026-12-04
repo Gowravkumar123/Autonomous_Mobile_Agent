@@ -331,6 +331,57 @@ def own_items_and_untyped_text() -> None:
     check(_untyped_quotes(t) == [], "...and not once it was typed")
 
 
+async def mid_task_instruction() -> None:
+    """Live: "I said happy birthday Roshini" mid-task was ignored. Now the very next step
+    sees it first (it outranks the plan) and the remaining plan is rewritten around it."""
+    from app.agent import strategist
+    devices = DeviceRegistry()
+    c = AgentController(LLMRouter(Settings(groq_api_key="", gemini_api_key="")),
+                        PolicyEngine(0), devices, TaskStore(), MemoryManager())
+    dev = TextBoxScreen()
+    dev.device_id = "desktop-mt"
+    devices.add(dev)                                   # type: ignore[arg-type]
+    replans: list[str] = []
+
+    async def fake(system, user, **kw):
+        if system is strategist.QUERY_SYSTEM:
+            return {"queries": ["x"]}
+        if system is strategist.REPLAN_SYSTEM:
+            replans.append(user)
+            return {"steps": ["Type 'Happy Birthday Roshini' into the heading"], "why": "user"}
+        raise RuntimeError("no LLM")
+    c.llm.complete_json_fast = c.llm.complete_json_think = fake
+    real_web = strategist._web_notes
+
+    async def no_web(q):
+        return ""
+    strategist._web_notes = no_web
+    seen: list[str] = []
+
+    async def decide(task, skill, screen, feedback=""):
+        seen.append(feedback)
+        if len(seen) == 1:
+            c.guide(task.id, "I said happy birthday Roshini")
+            return AgentAction(type=ActionType.WAIT, seconds=0.1, thought="wait")
+        return AgentAction(type=ActionType.DONE, text="ok", thought="done")
+    c._decide = decide
+    task = Task(prompt="card", device_id="desktop-mt", executor="desktop", goal="card",
+                skill="generic", plan=["Open a template", "Edit the heading"])
+    task.replans = strategist.MAX_REPLANS              # the agent's own budget is spent...
+    c.store.create(task)
+    try:
+        await asyncio.wait_for(c._execute_phase(task), 60)
+    finally:
+        strategist._web_notes = real_web
+    check(len(seen) >= 2 and "THE USER JUST SAID" in seen[1] and "Roshini" in seen[1],
+          "a mid-task instruction reaches the very next step first")
+    check(replans and "Roshini" in replans[0]
+          and any("Roshini" in st for st in task.plan),
+          "...and the plan is rewritten around it, even with the agent's replan budget spent")
+    check(any(h.startswith("the user said mid-task") for h in task.history),
+          "...and it stays in the history the model reads")
+
+
 async def no_progress_guard() -> None:
     from app.agent.state import TaskState
     devices = DeviceRegistry()
@@ -426,6 +477,7 @@ async def main() -> None:
     await history_names_elements_and_outcomes()
     await replans_after_two_misses()
     await dead_end_is_blocked()
+    await mid_task_instruction()
     await answered_question_reaches_model()
     jwt_leeway()
     print(f"\nACT PASS  ({PASS} checks)")

@@ -466,6 +466,8 @@ def control_local(c, op: str, a: dict) -> Any:
         return [r.view() for r in c.approvals_for(a["task_id"])]
     if op == "resolve_answer":
         return c.resolve_answer(a["task_id"], a.get("facts") or {})
+    if op == "guide":
+        return c.guide(a["task_id"], str(a.get("text") or ""))
     if op == "pause":
         return c.pause(a["task_id"])
     if op == "resume":

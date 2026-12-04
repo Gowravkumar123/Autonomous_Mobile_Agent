@@ -462,6 +462,11 @@ class Engine:
             await self.agent.answer(m.get("task_id") or self.task_id, str(m.get("text", "")))
         elif t == "resume":
             self.agent.resume()
+        elif t == "guide":
+            tid = str(m.get("task_id") or self.task_id)
+            text = str(m.get("text") or "").strip()
+            if tid and text:
+                await self._api("POST", f"/v1/tasks/{tid}/guide", {"text": text[:400]})
         elif t == "canva_connect":
             await self.emit({"type": "canva", "state": "signing_in"})
             err = await self.canva.connect()

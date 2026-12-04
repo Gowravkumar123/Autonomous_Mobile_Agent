@@ -114,6 +114,17 @@ class Pending:
     text: str = ""                       # confirm_task: what we'd start
 
 
+_FILLER = {"a", "an", "the", "ok", "okay", "yes", "yeah", "no", "hmm", "uh", "um", "ah",
+            "oh", "hi", "hello", "thanks", "thank", "you", "so", "and", "it", "is", "go",
+            "ahead", "right", "fine", "good", "well", "what", "huh", "wow", "nice", "cool"}
+
+
+def _has_content(text: str) -> bool:
+    """Real words, not filler: "Roshini." / "make it blue" yes; "A." / "okay" no."""
+    words = re.findall(r"[a-z']+", (text or "").lower())
+    return any(len(w) >= 3 and w not in _FILLER for w in words)
+
+
 def _answered(task) -> bool:
     """The task has stopped with something for the user (its answer, or "I stopped: …") and
     only waits for them to look / confirm — it isn't running and mustn't block a new
@@ -383,6 +394,10 @@ class VoiceSession:
         expecting = bool(self._local_prompt or self.pending.kind)
         if expecting and any(rx.match(text) for rx in (YES, NO, ALLOW, ALWAYS, DENY, STOP)):
             return None
+        # Task controls are short by nature (live: "Pause." / "Resume." heard right six
+        # times, 0.35-0.45 confidence, all dropped as noise while the task ran on).
+        if any(rx.match(text) for rx in (STOP, PAUSE, RESUME)):
+            return None
         if speech_ms < 600 and conf < 0.6:
             return ("", "ignored_noise")
         return None
@@ -496,15 +511,14 @@ class VoiceSession:
         if STOP.match(text) or PAUSE.match(text) or RESUME.match(text):
             return ("Nothing is running right now.", "idle_control")
         if active:
-            # Live (desktop): every stray "A." / "Position." got "I'm still working on …
-            # Say stop to cancel it first." — noise answered with noise. While a task runs,
-            # only a clear new request (named, or request-shaped) hears that, once per 30 s.
-            looks_like_request = named or (len(text.split()) >= 3 and REQUEST.search(text))
-            if not explicit or not looks_like_request or                     time.monotonic() - self._last_busy < 30:
-                return ("", "ignored_busy")
-            self._last_busy = time.monotonic()
-            return (f"I'm still working on: {task.goal or task.prompt}. Say stop to cancel "
-                    "it first.", "busy")
+            # Something said TO Zoro while it works is an instruction for the running task
+            # (live: "Roshini." and "I said happy birthday Roshini" were ignored as "busy"
+            # and Zoro kept editing "happy"). Stray filler ("A.", "okay") stays ignored.
+            if explicit and _has_content(text):
+                ok = await self.b.ctl(self.task_id, "guide", text=text)
+                if ok:
+                    return ("Got it.", "guide")
+            return ("", "ignored_busy")
         if not explicit and (len(text.split()) < 3 or not REQUEST.search(text)):
             return ("", "ignored_fragment")      # a follow-up must look like a request
         if source == "voice" and conf < self.cfg.task_confidence:

@@ -448,6 +448,21 @@ async def approve(task_id: str, body: Approve, p: Principal = Depends(principal)
                              note=body.note, approver=p.sub)}
 
 
+class Guide(BaseModel):
+    text: str
+
+
+@app.post("/v1/tasks/{task_id}/guide")
+async def guide_task(task_id: str, body: Guide, p: Principal = Depends(principal)):
+    """An instruction or correction for a RUNNING task (typed in the app, or spoken):
+    the next step sees it first and the remaining plan is rewritten around it."""
+    await _own_task(p, task_id)
+    text = (body.text or "").strip()[:400]
+    if not text:
+        raise HTTPException(400, "empty instruction")
+    return {"ok": await _ctl(task_id, "guide", text=text)}
+
+
 @app.post("/v1/tasks/{task_id}/pause")
 async def pause_task(task_id: str, p: Principal = Depends(principal)):
     await _own_task(p, task_id)

@@ -317,8 +317,10 @@ async def research_obstacle(task: Task, llm, screen, reason: str) -> str:
     return notes
 
 
-async def replan(task: Task, llm, screen, reason: str) -> bool:
-    if task.replans >= MAX_REPLANS:
+async def replan(task: Task, llm, screen, reason: str, force: bool = False) -> bool:
+    """`force`: the USER changed the instructions — not capped by MAX_REPLANS (that cap
+    bounds the agent's own retries, not the user's corrections)."""
+    if task.replans >= MAX_REPLANS and not force:
         return False
     cur = min(task.plan_step, max(len(task.plan) - 1, 0))
     update_dead_ends(task)

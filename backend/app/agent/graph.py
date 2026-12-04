@@ -459,6 +459,18 @@ def build_react_graph(controller):
         # Compaction: fold old actions into a progress summary before the prompt grows.
         await strategist.compact(task, c.llm, get_settings().history_in_prompt)
         feedback = state.get("feedback", "")
+        said = c.take_guidance(task.id)
+        if said:
+            # The user spoke/typed mid-task (live: "I said Happy Birthday Roshini" was
+            # ignored and Zoro kept editing "happy"). It outranks the plan.
+            words = " / ".join(repr(x) for x in said)
+            task.history.append(f"the user said mid-task: {words}")
+            feedback = (f"THE USER JUST SAID (mid-task): {words}. This is a correction or an "
+                        "extra instruction for THIS task — it overrides the goal and plan "
+                        "where they differ. Act on it now.\n" + feedback).strip()
+            if await strategist.replan(task, c.llm, screen, f"the user said mid-task: {words}",
+                                       force=True):
+                feedback += "\nPLAN REVISED around what the user said — follow the new [NOW] step."
         action = await c._decide(task, skill, screen, feedback=feedback)
         strategist.note_progress(task, action.plan_step)
         if action.replan and await strategist.replan(

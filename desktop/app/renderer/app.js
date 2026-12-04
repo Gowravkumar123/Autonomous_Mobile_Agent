@@ -36,8 +36,11 @@
   function syncButtons() {
     const r = running();
     $('stopBtn').classList.toggle('hidden', !r);
-    $('sendBtn').classList.toggle('hidden', !!r);
-    $('prompt').disabled = !!r;
+    // While Zoro works, the box stays usable: what you type goes to the running task
+    // (live: corrections couldn't be given mid-task at all).
+    $('sendBtn').textContent = r ? 'Tell Zoro' : 'Send';
+    $('prompt').placeholder = r ? 'Add an instruction or correction for this task…'
+                                : 'Ask Zoro to do something on your PC…';
   }
 
   // ------------------------------------------------------------------ connection
@@ -355,8 +358,15 @@
   $('composer').addEventListener('submit', (e) => {
     e.preventDefault();
     const p = $('prompt').value.trim();
-    if (!p || running()) return;
+    if (!p) return;
     $('prompt').value = '';
+    if (running()) {
+      send({ type: 'guide', task_id: taskId, text: p });
+      if (!current) newAgentMessage('');
+      current.root.appendChild(el('div', 'voice-line you', 'You added: ' + p));
+      scrollDown();
+      return;
+    }
     send({ type: 'start_task', prompt: p });
   });
   $('prompt').addEventListener('keydown', (e) => {

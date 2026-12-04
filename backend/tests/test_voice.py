@@ -342,7 +342,8 @@ async def addressing_regression() -> None:
     _, intent = await s._route("Book me a cab to the airport", 0.8, "voice", 1500)
     check(intent == "ignored_busy", "while a task runs, un-named requests don't interrupt it")
     reply, intent = await s._route("Zoro, book me a cab", 0.8, "voice", 1500)
-    check(intent == "busy" and "still working" in reply, "...named ones get the busy answer")
+    check(intent == "guide" and reply == "Got it.",
+          "...named ones reach the running task as an instruction (it decides)")
     _, intent = await s._route("Zoro stop", 0.8, "voice", 800)
     check(intent == "cancel" and "cancel" in ctls, "'Zoro, stop' cancels the running task")
 
@@ -808,15 +809,22 @@ async def desktop_engaged_replay() -> None:
                                 0.776, "voice", 3200)
     check(intent == "new_task" and created and "YouTube" in created[0],
           f"engaged + a parked task: the request starts a new task ({intent})")
-    stray = [(await s._route(t, c, "voice", ms))[1] for t, c, ms in
-             [("A.", 0.7, 500), ("Position.", 0.7, 700), ("Today's. Creating.", 0.7, 1200),
-              ("Go ahead. You got to stay in that.", 0.7, 2000)]]
-    check(all(i == "ignored_busy" for i in stray),
-          f"engaged, task running: stray phrases get no 'still working' reply ({stray})")
-    _r, i1 = await s._route("Zoro, can you open WhatsApp for me?", 0.8, "voice", 2000)
-    _r, i2 = await s._route("Zoro, can you open WhatsApp for me?", 0.8, "voice", 2000)
-    check(i1 == "busy" and i2 == "ignored_busy",
-          f"...a real request hears 'still working' once, not every time ({i1}, {i2})")
+    filler = [(await s._route(t, c, "voice", ms))[1] for t, c, ms in
+              [("A.", 0.7, 500), ("Okay.", 0.7, 500), ("Go ahead.", 0.7, 700)]]
+    check(all(i == "ignored_busy" for i in filler),
+          f"engaged, task running: filler gets no reply ({filler})")
+    # Live (2026-12-04): "Roshini." and "I said bad happy birthday Roshini." were ignored
+    # as busy while Zoro kept editing "happy". Mid-task instructions now reach the task.
+    for said in ("Roshini.", "I said bad happy birthday Roshini."):
+        reply, intent = await s._route(said, 0.5, "voice", 900)
+        check(intent == "guide" and reply == "Got it." and ("run", "guide") in ops,
+              f"mid-task instruction reaches the running task: {said!r}")
+    ops.clear()
+    # Live: "Pause." / "Resume." (0.35-0.45 confidence, < 600 ms) were dropped as noise.
+    _r, i1 = await s._route("Pause.", 0.368, "voice", 450)
+    _r, i2 = await s._route("Resume.", 0.361, "voice", 450)
+    check(i1 == "pause" and i2 == "resume" and ("run", "pause") in ops and ("run", "resume") in ops,
+          f"short, low-confidence pause/resume are obeyed ({i1}, {i2})")
     _r, intent = await s._route("Stop it.", 0.624, "voice", 780)
     check(intent == "cancel" and ("run", "cancel") in ops,
           f"engaged: 'Stop it.' (no name) stops the running task ({intent})")

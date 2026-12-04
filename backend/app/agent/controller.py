@@ -89,6 +89,7 @@ class AgentController:
         # Tools that run ON a desktop with credentials that stay there (Canva), per device:
         # device_id -> (fetched_at, specs). Designs Zoro created, per task (edit guard).
         self._dev_tools: dict[str, tuple[float, list[dict]]] = {}
+        self._guidance: dict[str, list[str]] = {}   # mid-task instructions, per task
         self._task_designs: dict[str, set[str]] = {}
         self._task_txn: dict[str, dict[str, str]] = {}
         from ..kv import MemoryKV
@@ -179,6 +180,23 @@ class AgentController:
             fut.set_result(facts)
             return True
         return False
+
+    def guide(self, task_id: str, text: str) -> bool:
+        """An instruction the user gives WHILE the task runs ("I said Happy Birthday
+        Roshini"). Live, such corrections were ignored; now the next step sees it first and
+        the remaining plan is rewritten around it."""
+        task = self.store.get(task_id)
+        text = (text or "").strip()[:400]
+        if not task or task.state in TERMINAL or not text:
+            return False
+        self._guidance.setdefault(task_id, []).append(text)
+        task.facts["user_guidance"] = text
+        task.log("note", f"you said mid-task: {text}")
+        self.store.publish(task_id, "note", f"got it: {text}")
+        return True
+
+    def take_guidance(self, task_id: str) -> list[str]:
+        return self._guidance.pop(task_id, [])
 
     def pause(self, task_id: str) -> bool:
         """Pause at the next ReAct cycle boundary (the current action is allowed to finish)."""
