@@ -466,8 +466,8 @@ class VoiceSession:
             if YES.match(text):
                 if p.risk >= 4:
                     # Blueprint 7: a spoken yes is never enough for payments/auth.
-                    return ("For payments and sign-ins I can't take a spoken yes. Please "
-                            "confirm it on the approval screen in the app.", "approval_needs_app")
+                    return ("I can't take a spoken yes for that (payments, sign-ins and "
+                            "running code). Please confirm it in the app.", "approval_needs_app")
                 ok, res = await self.b.ctl(self.task_id, "decide_approval",
                                            approval_id=p.approval_id, approved=True,
                                            note="spoken approval",
@@ -569,8 +569,13 @@ class VoiceSession:
             return " ".join(q for q in qs if q)
         if kind == "approval":
             ap = data.get("approval") or {}
+            app_only = ap.get("voice_ok") is False
+            # Running code on the PC: only a tap in the app (risk 4 here = no spoken yes).
             self.pending = Pending("approval", self.task_id, ap.get("approval_id", ""),
-                                   int(ap.get("risk_level") or 0))
+                                   4 if app_only else int(ap.get("risk_level") or 0))
+            if app_only:
+                return ("I'd like to run some code on your PC. Please check it and approve it "
+                        "in the app — I can't take a spoken yes for that.")
             amount = f" for {ap['amount']:g}" if ap.get("amount") else ""
             if self.pending.risk >= 4:
                 return (f"I've reached a payment or sign-in step{amount}. Please confirm it "

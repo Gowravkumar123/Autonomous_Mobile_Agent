@@ -286,7 +286,7 @@ class AgentController:
             try:
                 payload = await device.request("tools", timeout=8.0)
                 specs = [x for x in (payload or {}).get("tools") or []
-                         if isinstance(x, dict) and str(x.get("name", "")).startswith("canva.")]
+                         if isinstance(x, dict) and str(x.get("name", "")).startswith(("canva.", "pc."))]
             except Exception as e:                       # noqa: BLE001
                 log.info("device %s offers no tools (%s)", task.device_id, type(e).__name__)
         self._dev_tools[task.device_id] = (time.monotonic(), specs)
@@ -636,9 +636,26 @@ class AgentController:
                                                ok, (text if ok else error)[:2000], elapsed)
             return {"status": "run", "pending_validate": False, "feedback": ""}
 
-        if spec is None and name.startswith("canva.") and \
+        if spec is None and name.startswith(("canva.", "pc.")) and \
                 name in {x["name"] for x in await self._device_tools(task)}:
-            # A desktop tool (Canva): runs on the user's PC with their own sign-in.
+            # A desktop tool: Canva (the user's own sign-in) or pc.run (approved code).
+            if name == "pc.run":
+                from ..policy.code_guard import refusal
+                why = refusal(str(args.get("language") or ""), str(args.get("code") or ""))
+                if why:
+                    return record(False, why, error=why)
+                code = str(args.get("code") or "")
+                lang = "PowerShell" if args.get("language") == "powershell" else "Python"
+                decision = PolicyDecision(False, action, True, 3,
+                                          f"Run {lang} code on your PC ({len(code)} chars)")
+                device = (self.devices.get(task.device_id) if task.device_id else None)
+                outcome, _ = await self._approval_pause(task, device, decision, action, screen)
+                if task.cancel_requested or outcome != "approved":
+                    return record(False, "the user did not approve running this code"
+                                  + (" (no answer in time)" if outcome == "expired" else ""),
+                                  error="not approved")
+                task.approvals_granted += 1
+                task.set_state(TaskState.RUNNING)
             t0 = time.monotonic()
             res = await self._call_device_tool(task, name, args)
             ok = bool(res.get("ok"))
@@ -1163,10 +1180,15 @@ class AgentController:
         amount = _detect_amount(_screen_text(screen))
         title = ("Payment / authentication — you take over"
                  if decision.risk_level >= 4 else "Approval needed before this step")
+        code, voice_ok = "", True
+        if action.type == ActionType.CALL_TOOL and action.tool == "pc.run":
+            # Show the EXACT code; only a tap in the app approves it (never a spoken yes).
+            code = str((action.args or {}).get("code") or "")[:6000]
+            title, voice_ok = "Run this code on your PC?", False
         return ApprovalRequest(
             task_id=task.id, step_id=task.step_id, title=title,
             summary=f"{task.goal}", amount=amount, reason=decision.reason,
-            risk_level=decision.risk_level,
+            risk_level=decision.risk_level, code=code, voice_ok=voice_ok,
         ).model_dump(mode="json")
 
     def _action_label(self, action: AgentAction, screen: ScreenObservation | None = None) -> str:

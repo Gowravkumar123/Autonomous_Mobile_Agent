@@ -120,3 +120,9 @@ main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 380px; min-
 @media (prefers-reduced-motion: reduce) { .mic.live::before { animation: none; } }
 .voice-line { font-size: 13px; color: var(--muted); margin: 4px 0; }
 .voice-line.zoro { color: inherit; }
+
+/* ---- code approvals (pc.run) ---- */
+.code-block { margin: 8px 0; padding: 10px 12px; max-height: 260px; overflow: auto;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  font: 12.5px/1.45 ui-monospace, Consolas, "Cascadia Mono", monospace; white-space: pre-wrap;
+  word-break: break-word; }

@@ -242,9 +242,15 @@
     const lines = [friendlyReason(ev.reason), ev.amount ? `Amount: ₹${ev.amount}` : '',
       pay ? 'This is a payment or sign-in step. If you approve, Zoro stops and hands it to you — you complete it yourself.'
           : 'Zoro will do exactly this step if you approve.'];
-    const c = card(pay ? 'danger' : 'warn', ev.title || 'Approval needed', lines);
+    const c = card(pay ? 'danger' : 'warn', ev.title || 'Approval needed',
+                   ev.code ? ['Zoro wants to run this on your PC (in its workspace folder). '
+                              + 'Read it first — approve only if it does what you asked.'] : lines);
+    if (ev.code) {
+      const pre = el('pre', 'code-block', ev.code);   // shown verbatim (textContent, never HTML)
+      c.appendChild(pre);
+    }
     const row = el('div', 'row');
-    row.appendChild(button(pay ? 'Approve and take over' : 'Approve', 'primary', () => {
+    row.appendChild(button(pay ? 'Approve and take over' : ev.code ? 'Run it' : 'Approve', 'primary', () => {
       send({ type: 'approval', task_id: ev.task_id, approved: true }); settle(c, 'Approved');
     }));
     row.appendChild(button('Deny', '', () => {

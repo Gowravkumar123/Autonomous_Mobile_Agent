@@ -85,21 +85,30 @@ def default_apps(chrome_profile: str = "") -> dict[str, str]:
 
 
 class LocalTools:
-    """Tools that run on this PC with credentials that stay here (the Canva connector)."""
+    """Tools that run on this PC: the Canva connector (its sign-in stays here) and pc.run
+    (approved PowerShell/Python, run in the Zoro workspace)."""
 
-    def __init__(self, canva):
+    def __init__(self, canva, workspace: Path | None = None):
         self.canva = canva
+        self.workspace = workspace or (HOME / "workspace")
 
     async def list(self) -> list[dict]:
+        from .pcrun import SPEC
+        specs = [SPEC]
         try:
-            return await self.canva.tools()
+            specs += await self.canva.tools()
         except Exception as e:                       # noqa: BLE001 — never break the link
             log.info("listing Canva tools failed: %s", e)
-            return []
+        return specs
 
     async def call(self, name: str, args: dict) -> dict:
         if name.startswith("canva."):
             return await self.canva.call(name, args)
+        if name == "pc.run":
+            from . import pcrun
+            return await asyncio.get_running_loop().run_in_executor(
+                None, pcrun.run, str(args.get("language") or ""), str(args.get("code") or ""),
+                self.workspace, int(args.get("timeout_s") or 60))
         return {"ok": False, "error": f"unknown local tool {name}"}
 
 
@@ -163,7 +172,7 @@ class Engine:
         self.clients: set = set()
         from .canva import CanvaConnector
         self.canva = CanvaConnector(self.home)
-        self.local_tools = LocalTools(self.canva)
+        self.local_tools = LocalTools(self.canva, self.home / "workspace")
         self.voice = None                  # VoiceRelay while a voice conversation streams
         self._voice_ws = None              # the window that owns that stream
         self.task_id = ""
@@ -669,7 +678,8 @@ class Engine:
             await self.emit({"type": "approval_request", "task_id": msg.get("task_id"),
                              "approval_id": msg.get("approval_id"), "title": msg.get("title"),
                              "summary": msg.get("summary"), "reason": msg.get("reason"),
-                             "risk_level": msg.get("risk_level", 0), "amount": msg.get("amount")})
+                             "risk_level": msg.get("risk_level", 0), "amount": msg.get("amount"),
+                             "code": msg.get("code") or ""})
         elif t == "ask_user":
             await self.emit({"type": "question", "task_id": msg.get("task_id"),
                              "questions": msg.get("questions") or [],
