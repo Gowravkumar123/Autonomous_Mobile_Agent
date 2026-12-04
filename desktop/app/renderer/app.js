@@ -112,13 +112,30 @@
       case 'result': return onResult(ev);
       case 'permissions': return renderPerms(ev.always || []);
       case 'chrome_profiles': return renderProfiles(ev);
+      case 'canva': return onCanva(ev);
       case 'error': return onError(ev);
       case 'voice': return voice.onServerEvent(ev.event);
     }
   }
 
+  function renderCanva(connected, text) {
+    $('canvaState').textContent = text || (connected ? 'Connected — Zoro designs with Canva directly'
+                                                     : 'Not connected');
+    $('canvaConnect').classList.toggle('hidden', !!connected);
+    $('canvaDisconnect').classList.toggle('hidden', !connected);
+  }
+  function onCanva(ev) {
+    if (ev.state === 'signing_in') {
+      $('canvaConnect').disabled = true;
+      return renderCanva(false, 'Finish signing in to Canva in your browser…');
+    }
+    $('canvaConnect').disabled = false;
+    if (ev.state === 'error') renderCanva(false, `Couldn't connect: ${ev.message || 'unknown error'}`);
+  }
+
   function onHello(h) {
     hello = h;
+    renderCanva(!!h.canva_connected);
     $('pairView').classList.toggle('hidden', h.paired);
     $('mainView').classList.toggle('hidden', !h.paired);
     if (!h.paired) { setStatus('warn', 'Not paired'); $('pairServer').value = h.server || ''; }
@@ -368,6 +385,8 @@
   $('chromeProfile').addEventListener('change', (e) => send({ type: 'set_chrome_profile', dir: e.target.value }));
   $('closeDrawer').addEventListener('click', () => $('drawer').classList.add('hidden'));
   $('killBtn').addEventListener('click', () => send({ type: 'kill' }));
+  $('canvaConnect').addEventListener('click', () => send({ type: 'canva_connect' }));
+  $('canvaDisconnect').addEventListener('click', () => send({ type: 'canva_disconnect' }));
   $('resetKillBtn').addEventListener('click', () => send({ type: 'reset_kill' }));
   $('repairBtn').addEventListener('click', () => {
     $('drawer').classList.add('hidden');

@@ -84,6 +84,25 @@ def default_apps(chrome_profile: str = "") -> dict[str, str]:
     return apps
 
 
+class LocalTools:
+    """Tools that run on this PC with credentials that stay here (the Canva connector)."""
+
+    def __init__(self, canva):
+        self.canva = canva
+
+    async def list(self) -> list[dict]:
+        try:
+            return await self.canva.tools()
+        except Exception as e:                       # noqa: BLE001 — never break the link
+            log.info("listing Canva tools failed: %s", e)
+            return []
+
+    async def call(self, name: str, args: dict) -> dict:
+        if name.startswith("canva."):
+            return await self.canva.call(name, args)
+        return {"ok": False, "error": f"unknown local tool {name}"}
+
+
 class PermissionStore:
     """Per-app permissions. 'always' persists in permissions.json; 'once' lasts for the
     current task only. Denials are never persisted — Zoro asks again next time."""
@@ -142,6 +161,9 @@ class Engine:
         self._agent_task: asyncio.Task | None = None
         self._events_task: asyncio.Task | None = None
         self.clients: set = set()
+        from .canva import CanvaConnector
+        self.canva = CanvaConnector(self.home)
+        self.local_tools = LocalTools(self.canva)
         self.voice = None                  # VoiceRelay while a voice conversation streams
         self._voice_ws = None              # the window that owns that stream
         self.task_id = ""
@@ -232,7 +254,8 @@ class Engine:
                 own_exes=OWN_EXES + tuple(self.cfg.get("own_exes") or ()))
         self.agent = DesktopAgent(self.cfg["server"], self.cfg["device_id"], self.cfg["token"],
                                   self.desktop, self.safety, on_push=self._on_push,
-                                  gate=self._gate, on_screen=self._on_screen)
+                                  gate=self._gate, on_screen=self._on_screen,
+                                  tools=self.local_tools)
         self._agent_task = asyncio.create_task(self._run_agent())
 
     async def _run_agent(self) -> None:
@@ -262,6 +285,7 @@ class Engine:
                 "connected": bool(self.agent and self.agent.connected.is_set()),
                 "task_id": self.task_id, "task_state": self.task_state,
                 "permissions": sorted(self.perms.always),
+                "canva_connected": self.canva.connected,
                 # The mouse-corner kill only latches in memory (no STOP file) — live, the
                 # app showed "Kill switch off" while every action was being refused.
                 "kill_switch": self.safety.engaged or
@@ -438,6 +462,15 @@ class Engine:
             await self.agent.answer(m.get("task_id") or self.task_id, str(m.get("text", "")))
         elif t == "resume":
             self.agent.resume()
+        elif t == "canva_connect":
+            await self.emit({"type": "canva", "state": "signing_in"})
+            err = await self.canva.connect()
+            await self.emit({"type": "canva", "state": "error" if err else "connected",
+                             "message": err})
+            await self.emit(self.hello())
+        elif t == "canva_disconnect":
+            self.canva.disconnect()
+            await self.emit(self.hello())
         elif t == "kill":
             self.safety.stop_file.parent.mkdir(parents=True, exist_ok=True)
             self.safety.stop_file.touch()

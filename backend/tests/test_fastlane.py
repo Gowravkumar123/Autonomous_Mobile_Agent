@@ -52,10 +52,15 @@ def unit_parse() -> None:
         c = parse(p)
         check(c is not None and (c.kind, c.arg) == want, f"fast: {p!r} -> {want}")
     for p in ("open chrome and search for IPOs", "play chess with me", "play a song on spotify",
-              "open vs code", "design a canva card", "what is the weather",
-              "can you open Chrome and design a Canva template saying Happy Married Life",
+              "open vs code", "what is the weather",
               "play songs and then open notepad", "book two movie tickets"):
         check(parse(p) is None, f"full agent: {p!r}")
+    # Canva designs go to Canva's API (when connected on the PC; else the full agent).
+    for p in ("design a canva card",
+              "can you open Chrome and design a Canva template saying Happy Married Life"):
+        c = parse(p)
+        check(c is not None and c.kind == "canva_design" and "chrome" not in c.arg.lower(),
+              f"canva: {p!r} -> canva_design ({c.arg if c else None})")
 
 
 class FakeDesktop:

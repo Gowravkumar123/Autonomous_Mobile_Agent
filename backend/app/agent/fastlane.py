@@ -74,6 +74,12 @@ def _question(t: str, original: str) -> str:
     return ""
 
 
+_CANVA_MAKE = re.compile(
+    r"\b(design|create|make|generate|build)\b.*\b(card|poster|flyer|invitation|invite|banner|"
+    r"post|greeting|template|design|brochure|certificate|logo|resume|menu|pamphlet|"
+    r"presentation|slides|story|thumbnail)\b", re.I)
+
+
 @dataclass
 class Command:
     kind: str            # weather | play | open_url | open_app | ask
@@ -93,11 +99,16 @@ def normalize(prompt: str) -> str:
 
 def parse(prompt: str) -> Optional[Command]:
     t = normalize(prompt)
-    if not t or len(t) > 120 or re.search(r"\b(and then|then|after that|and also)\b", t, re.I):
+    if not t or len(t) > 300 or re.search(r"\b(and then|then|after that|and also)\b", t, re.I):
         return None
     m = _WEATHER.match(t)
     if m:
         return Command("weather", m["place"].strip(" .'-"), needs_device=False)
+    if re.search(r"\bcanva\b", t, re.I) and _CANVA_MAKE.search(t):
+        # A new Canva design -> Canva's own API makes it (when the desktop is connected to
+        # Canva); clicking its canvas could not edit template text (live).
+        brief = re.sub(r"^(?:open\s+(?:google\s+)?chrome\s+and\s+)", "", t, flags=re.I).strip()
+        return Command("canva_design", brief, needs_device=True)
     m = _YT_PLAY.match(t) or _PLAY.match(t)
     if m and not _NOT_MEDIA.search(t) and not re.search(r"\band\b", m["q"], re.I):
         q = re.sub(r"^(?:me\s+|some\s+|a\s+|the\s+)+", "", m["q"].strip(), flags=re.I)

@@ -34,6 +34,37 @@ from .verifier import is_success
 
 log = logging.getLogger("agent.controller")
 
+
+def _find_key(obj, key: str):
+    """First value for `key` anywhere in a nested dict/list."""
+    if isinstance(obj, dict):
+        if obj.get(key) not in (None, ""):
+            return obj[key]
+        for v in obj.values():
+            r = _find_key(v, key)
+            if r not in (None, ""):
+                return r
+    elif isinstance(obj, list):
+        for v in obj:
+            r = _find_key(v, key)
+            if r not in (None, ""):
+                return r
+    return None
+
+
+def _device_catalog(specs: list[dict]) -> str:
+    """Desktop tools (Canva) in the same catalog format as the registry's."""
+    lines = []
+    for t in specs[:12]:
+        schema = t.get("input_schema") or {}
+        props, req = schema.get("properties", {}) or {}, set(schema.get("required", []) or [])
+        args = ", ".join(f"{k}{'' if k in req else '?'}:{(v or {}).get('type', 'any')}"
+                         for k, v in props.items() if k != "user_intent")
+        gate = "runs immediately" if t.get("read_only") else \
+            "runs immediately on a NEW design; saving edits to the user's existing designs is refused"
+        lines.append(f"- {t['name']}({args}) [{gate}] — {str(t.get('description', ''))[:220]}")
+    return "\n".join(lines)
+
 MAX_STEPS = 40
 
 
@@ -55,6 +86,11 @@ class AgentController:
         self._resume: dict[str, asyncio.Event] = {}
         self.approval_ttl_s = 900.0
         self.tools = None   # app.tools.ToolRegistry (built-in + MCP), set by the app
+        # Tools that run ON a desktop with credentials that stay there (Canva), per device:
+        # device_id -> (fetched_at, specs). Designs Zoro created, per task (edit guard).
+        self._dev_tools: dict[str, tuple[float, list[dict]]] = {}
+        self._task_designs: dict[str, set[str]] = {}
+        self._task_txn: dict[str, dict[str, str]] = {}
         from ..kv import MemoryKV
         self.kv = MemoryKV()   # shared short-lived state (Redis when configured)
         from ..cluster import LocalCluster
@@ -217,6 +253,57 @@ class AgentController:
                     obs.mark_error(sp, task.error or "task failed")
                 self._emit(task)                         # persist the final usage
 
+    async def _device_tools(self, task: Task) -> list[dict]:
+        """Tools the task's DESKTOP offers (its Canva connector). Cached per device; a
+        desktop without them (or an older one that doesn't answer) costs one short wait,
+        then is remembered as having none for a while."""
+        if task.executor != "desktop" and not task.device_id.startswith("desktop-"):
+            return []
+        hit = self._dev_tools.get(task.device_id)
+        if hit and time.monotonic() - hit[0] < (300 if hit[1] else 120):
+            return hit[1]
+        device = self.devices.get(task.device_id) if task.device_id else None
+        specs: list[dict] = []
+        if device is not None:
+            try:
+                payload = await device.request("tools", timeout=8.0)
+                specs = [x for x in (payload or {}).get("tools") or []
+                         if isinstance(x, dict) and str(x.get("name", "")).startswith("canva.")]
+            except Exception as e:                       # noqa: BLE001
+                log.info("device %s offers no tools (%s)", task.device_id, type(e).__name__)
+        self._dev_tools[task.device_id] = (time.monotonic(), specs)
+        return specs
+
+    async def _call_device_tool(self, task: Task, name: str, args: dict) -> dict:
+        """Run a desktop tool (Canva). Guard: saving edits only on a design Zoro created in
+        THIS task — never silently change the user's existing work."""
+        designs = self._task_designs.setdefault(task.id, set())
+        txns = self._task_txn.setdefault(task.id, {})
+        if name == "canva.edit-design" and args.get("finalize") == "commit":
+            if txns.get(str(args.get("transaction_id") or "")) not in designs:
+                return {"ok": False, "error": "saving changes to a design Zoro didn't create in "
+                        "this task needs the user — ask them first (use ask_user)"}
+        device = await self._await_device(task)
+        if device is None:
+            return {"ok": False, "error": "desktop not connected"}
+        try:
+            res = await device.request("tool", timeout=200.0, name=name, args=args)
+        except (RuntimeError, OSError, asyncio.TimeoutError) as e:
+            return {"ok": False, "error": f"desktop tool failed ({type(e).__name__})"}
+        res = res if isinstance(res, dict) else {"ok": False, "error": "bad reply"}
+        if res.get("halt"):
+            task.cancel_requested = True
+        st = res.get("structured") or {}
+        if res.get("ok") and name in ("canva.make-design", "canva.create-design"):
+            did = st.get("design_id") if isinstance(st, dict) else None
+            if did:
+                designs.add(did)
+        if res.get("ok") and name == "canva.read-design" and args.get("open_transaction"):
+            tid = _find_key(st, "transaction_id")
+            if tid:
+                txns[str(tid)] = str(args.get("design_id") or "")
+        return res
+
     async def _fast_lane(self, task: Task) -> bool:
         """Obvious one-shot commands (weather / play / open a site or app) run directly —
         no intent, research, plan or model calls. True if handled; False hands the task to
@@ -232,7 +319,9 @@ class AgentController:
         task.plan = {"weather": ["Get the weather with weather.current"],
                      "play": ["Find it with youtube.search", "Open the top video"],
                      "open_url": [f"Open {cmd.arg}"], "open_app": [f"Open {cmd.arg}"],
-                     "ask": ["Search with web.search", "Answer from the results"]}[cmd.kind]
+                     "ask": ["Search with web.search", "Answer from the results"],
+                     "canva_design": ["Make it with Canva (canva.make-design)",
+                                      "Open the new design"]}[cmd.kind]
         task.log("note", f"fast lane: {cmd.kind} {cmd.arg!r}")
         audit(task.id, "fast_lane", cmd.kind, arg=cmd.arg)
         task.set_state(TaskState.RUNNING)
@@ -296,6 +385,24 @@ class AgentController:
         if device is None:
             return hand_over("desktop not connected")
         target, title = cmd.arg, ""
+        if cmd.kind == "canva_design":
+            if "canva.make-design" not in {x["name"] for x in await self._device_tools(task)}:
+                return hand_over("Canva isn't connected on this desktop")
+            res = await self._call_device_tool(task, "canva.make-design", {"brief": cmd.arg})
+            ok = bool(res.get("ok"))
+            label = f"call canva.make-design({json.dumps({'brief': cmd.arg})[:80]}) -> " + \
+                ("ok" if ok else "error")
+            task.history.append(label)
+            task.tool_results.append({"tool": "canva.make-design", "args": {"brief": cmd.arg},
+                                      "ok": ok, "text": str(res.get("text") or res.get("error"))[:1500]})
+            self.store.publish(task.id, "tool", label, ok=ok)
+            audit(task.id, "tool_call", "canva.make-design", ok=ok,
+                  error=str(res.get("error") or "")[:300])
+            st = res.get("structured") or {}
+            if not ok or not st.get("edit_url"):
+                return hand_over(f"Canva couldn't make it: {str(res.get('error') or 'no link')[:120]}")
+            target, title = st["edit_url"], st.get("title") or "your design"
+            task.plan_step = 1
         if cmd.kind == "play":
             res = await tool("youtube.search", {"query": cmd.arg, "max_results": 3})
             if res is None or not res.ok or not res.structured:
@@ -318,6 +425,8 @@ class AgentController:
             return True
         if cmd.kind == "play":
             return finish(f"Playing '{title}' on YouTube ({target}).")
+        if cmd.kind == "canva_design":
+            return finish(f"Made a new Canva design, '{title}', and opened it for you ({target}).")
         return finish(f"Opened {cmd.arg}.")
 
     async def _run_task_inner(self, task: Task) -> None:
@@ -509,6 +618,15 @@ class AgentController:
                                                ok, (text if ok else error)[:2000], elapsed)
             return {"status": "run", "pending_validate": False, "feedback": ""}
 
+        if spec is None and name.startswith("canva.") and \
+                name in {x["name"] for x in await self._device_tools(task)}:
+            # A desktop tool (Canva): runs on the user's PC with their own sign-in.
+            t0 = time.monotonic()
+            res = await self._call_device_tool(task, name, args)
+            ok = bool(res.get("ok"))
+            return record(ok, str(res.get("text") or res.get("error") or ""),
+                          error="" if ok else str(res.get("error") or ""),
+                          elapsed=time.monotonic() - t0)
         if spec is None:
             return record(False, f"unknown tool '{name}' — use one from AVAILABLE TOOLS",
                           error="unknown tool")
@@ -812,6 +930,9 @@ class AgentController:
         # Desktop: always — the quick tools (weather, search, YouTube) replace long click paths.
         if self.tools is not None and (task.executor in ("api", "desktop") or s.tools_in_ui_tasks):
             catalog = self.tools.catalog()
+        dev = await self._device_tools(task)
+        if dev:
+            catalog = (catalog + "\n" if catalog else "") + _device_catalog(dev)
         user = build_action_user(task.goal, task.facts, plan_summary,
                                  task.history[task.summarized_upto:], screen,
                                  max_elements=(s.desktop_max_elements_in_prompt

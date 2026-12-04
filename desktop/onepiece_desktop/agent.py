@@ -31,12 +31,16 @@ class DesktopAgent:
                  resume_file: Path | None = None,
                  on_push: Callable[[dict], Awaitable[None] | None] | None = None,
                  gate: Callable[[dict | None], Awaitable[str]] | None = None,
-                 on_screen: Callable[[dict], Awaitable[None] | None] | None = None):
+                 on_screen: Callable[[dict], Awaitable[None] | None] | None = None,
+                 tools: Any = None):
         self.server = server.rstrip("/")
         # gate(action | None) runs before every observe/act: the desktop app asks the user
         # to allow an app the first time it would be touched. Returns "" or a refusal.
         self.gate = gate
         self.on_screen = on_screen
+        # Local tool providers (e.g. the Canva connector): the server lists them with a
+        # "tools" request and calls one with "tool". Their credentials stay on this PC.
+        self.tools = tools
         self.device_id = device_id
         self.token = token
         self.desktop = desktop
@@ -121,6 +125,17 @@ class DesktopAgent:
                 payload = await self._act(msg.get("action") or {})
             elif t == "handoff":
                 payload = await self._handoff(msg.get("approval") or {})
+            elif t == "tools":
+                payload = {"tools": await self.tools.list() if self.tools else []}
+            elif t == "tool":
+                if self.safety.check_kill():
+                    payload = {"ok": False, "error": "kill switch engaged", "halt": True}
+                elif self.tools is None:
+                    payload = {"ok": False, "error": "no local tools on this desktop"}
+                else:
+                    name = str(msg.get("name") or "")
+                    self.safety.log({"event": "tool", "name": name})
+                    payload = await self.tools.call(name, dict(msg.get("args") or {}))
             else:
                 await self._push(msg)
                 return
