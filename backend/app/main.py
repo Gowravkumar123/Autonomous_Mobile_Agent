@@ -239,6 +239,21 @@ def _task_view(task: Task, full: bool = False) -> dict:
 # --------------------------------------------------------------------------- #
 # Public
 # --------------------------------------------------------------------------- #
+def _git_version() -> str:
+    """The commit this process RUNS (read once at start): confirms a deploy took effect
+    (live: a fix was 'deployed' but the server still ran the previous code)."""
+    import subprocess
+    try:
+        return subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True,
+                              text=True, timeout=5,
+                              cwd=os.path.dirname(os.path.abspath(__file__))).stdout.strip()
+    except Exception:
+        return ""
+
+
+_VERSION = _git_version()
+
+
 @app.get("/health")
 async def health(request: Request):
     from .vision.ocr import available as ocr_available
@@ -247,7 +262,8 @@ async def health(request: Request):
             "auth": "on" if app.state.auth.enabled else "OFF",
             "tools": len(app.state.tools.list()),
             "memory": (app.state.memory.embedder.name if app.state.memory else "off"),
-            "state": app.state.kv.name, "tracing": app.state.tracing}
+            "state": app.state.kv.name, "tracing": app.state.tracing,
+            "version": _VERSION}
     if optional_principal(request) is not None:          # details only for signed-in callers
         body["devices"] = [d.device_id for d in app.state.devices.all()]
     return body
