@@ -73,6 +73,7 @@
       $('micBtn').textContent = live ? 'Listening' : 'Talk';
     },
     caption: (who, text) => {
+      if (!/[a-z0-9]/i.test(text || '')) return;       // "." — nothing was said
       if (who === 'you' && !running()) return;        // a new request shows up as its task
       const line = el('div', 'voice-line ' + who, (who === 'you' ? 'You said: ' : 'Zoro: ') + text);
       if (!current) newAgentMessage('');

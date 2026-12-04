@@ -181,6 +181,7 @@ class VoiceSession:
         # the talk goes quiet, so everything said meanwhile is addressed to Zoro (no name
         # needed). Live: "Stop it." was ignored as "not addressed".
         self._engaged = False
+        self._last_busy = 0.0
 
     # ------------------------------------------------------------------ #
     # lifecycle
@@ -495,8 +496,13 @@ class VoiceSession:
         if STOP.match(text) or PAUSE.match(text) or RESUME.match(text):
             return ("Nothing is running right now.", "idle_control")
         if active:
-            if not explicit:
-                return ("", "ignored_busy")      # chatter while a task runs: stay quiet
+            # Live (desktop): every stray "A." / "Position." got "I'm still working on …
+            # Say stop to cancel it first." — noise answered with noise. While a task runs,
+            # only a clear new request (named, or request-shaped) hears that, once per 30 s.
+            looks_like_request = named or (len(text.split()) >= 3 and REQUEST.search(text))
+            if not explicit or not looks_like_request or                     time.monotonic() - self._last_busy < 30:
+                return ("", "ignored_busy")
+            self._last_busy = time.monotonic()
             return (f"I'm still working on: {task.goal or task.prompt}. Say stop to cancel "
                     "it first.", "busy")
         if not explicit and (len(text.split()) < 3 or not REQUEST.search(text)):

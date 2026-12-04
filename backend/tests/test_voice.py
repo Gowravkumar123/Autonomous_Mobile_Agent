@@ -807,6 +807,15 @@ async def desktop_engaged_replay() -> None:
                                 0.776, "voice", 3200)
     check(intent == "new_task" and created and "YouTube" in created[0],
           f"engaged + a parked task: the request starts a new task ({intent})")
+    stray = [(await s._route(t, c, "voice", ms))[1] for t, c, ms in
+             [("A.", 0.7, 500), ("Position.", 0.7, 700), ("Today's. Creating.", 0.7, 1200),
+              ("Go ahead. You got to stay in that.", 0.7, 2000)]]
+    check(all(i == "ignored_busy" for i in stray),
+          f"engaged, task running: stray phrases get no 'still working' reply ({stray})")
+    _r, i1 = await s._route("Zoro, can you open WhatsApp for me?", 0.8, "voice", 2000)
+    _r, i2 = await s._route("Zoro, can you open WhatsApp for me?", 0.8, "voice", 2000)
+    check(i1 == "busy" and i2 == "ignored_busy",
+          f"...a real request hears 'still working' once, not every time ({i1}, {i2})")
     _r, intent = await s._route("Stop it.", 0.624, "voice", 780)
     check(intent == "cancel" and ("run", "cancel") in ops,
           f"engaged: 'Stop it.' (no name) stops the running task ({intent})")
