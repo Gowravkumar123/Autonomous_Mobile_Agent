@@ -48,6 +48,20 @@ async def main() -> None:
     check(r.ok and "Hyderabad, Telangana, India" in r.text and "overcast" in r.text
           and "26.0 °C" in r.text and r.structured["humidity_pct"] == 62,
           f"weather.current answers in one call ({r.text[:60]}…)")
+    asked: list[str] = []
+
+    def picky(req: httpx.Request) -> httpx.Response:
+        if "geocoding" in req.url.host:
+            asked.append(req.url.params.get("name"))
+            return httpx.Response(200, json={"results": [
+                {"name": "Bengaluru Town", "country": "Elsewhere", "latitude": 1, "longitude": 1},
+                {"name": "Bengaluru", "admin1": "Karnataka", "country": "India",
+                 "latitude": 12.97, "longitude": 77.59, "population": 8443675}]})
+        return weather_transport().handler(req)
+    r = await weather_current({"location": "Bangalore"}, transport=httpx.MockTransport(picky))
+    check(asked == ["Bengaluru"] and r.ok and "Karnataka, India" in r.text,
+          "'Bangalore' -> Bengaluru (old city name) and the most populous match wins "
+          "(live: it answered for 'Bangalore Town, Sindh, Pakistan')")
     r = await weather_current({"location": "Nowhereville"}, transport=weather_transport())
     check(not r.ok and "no place" in r.error, "unknown place -> a clear error, not a guess")
 

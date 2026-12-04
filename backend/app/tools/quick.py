@@ -32,19 +32,32 @@ _WMO = {0: "clear sky", 1: "mainly clear", 2: "partly cloudy", 3: "overcast", 45
         95: "thunderstorm", 96: "thunderstorm with hail", 99: "thunderstorm with hail"}
 
 
+# Names people say vs the official names the geocoder knows (live: "Bangalore" matched only
+# "Bangalore Town, Sindh, Pakistan" — the city is listed as Bengaluru).
+CITY_ALIASES = {"bangalore": "Bengaluru", "bombay": "Mumbai", "madras": "Chennai",
+                "calcutta": "Kolkata", "gurgaon": "Gurugram", "mysore": "Mysuru",
+                "trivandrum": "Thiruvananthapuram", "pondicherry": "Puducherry",
+                "vizag": "Visakhapatnam", "baroda": "Vadodara", "poona": "Pune",
+                "benares": "Varanasi", "banaras": "Varanasi", "cochin": "Kochi",
+                "mangalore": "Mangaluru", "calicut": "Kozhikode", "belgaum": "Belagavi",
+                "hubli": "Hubballi", "simla": "Shimla", "allahabad": "Prayagraj"}
+
+
 async def weather_current(args: dict, *, transport=None) -> ToolResult:
     t0 = time.monotonic()
     place = str(args["location"]).strip()
+    query = CITY_ALIASES.get(place.lower().split(",")[0].strip(), place)
     async with httpx.AsyncClient(timeout=12, headers={"User-Agent": UA},
                                  transport=transport) as c:
         try:
-            g = (await c.get(GEO_URL, params={"name": place, "count": 1, "language": "en"})).json()
+            g = (await c.get(GEO_URL, params={"name": query, "count": 5, "language": "en"})).json()
         except (httpx.HTTPError, ValueError) as e:
             return ToolResult(False, error=f"place lookup failed: {e}", elapsed_s=time.monotonic() - t0)
         hits = g.get("results") or []
         if not hits:
             return ToolResult(False, error=f"no place called {place!r}", elapsed_s=time.monotonic() - t0)
-        p = hits[0]
+        # Several matches: the most populous is almost always the one meant.
+        p = max(hits, key=lambda h: h.get("population") or 0)
         try:
             w = (await c.get(WX_URL, params={
                 "latitude": p["latitude"], "longitude": p["longitude"], "timezone": "auto",
