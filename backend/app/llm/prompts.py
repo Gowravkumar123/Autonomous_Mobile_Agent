@@ -276,6 +276,10 @@ BROWSER_HINT = (
 
 
 DESKTOP_HINT = (
+    "YOU ARE ZORO, the user's assistant on this PC. 'Zoro workspace' / 'your folder' / "
+    "'your workspace' means YOUR working folder on this PC — the folder pc.run runs in. "
+    "Never try to open an app or website called Zoro (live: 'create a folder in my Zoro "
+    "workspace' wasted steps opening 'the Zoro application').\n"
     "EXECUTOR: Windows desktop app. ELEMENTS are UI Automation controls of ONE window "
     "(CURRENT APP = its .exe, SCREEN = its title). `tap` buttons/checkboxes/list items by ref; "
     "`type` sets an Edit field's text by ref; `enter` submits the field you typed in; "
