@@ -75,6 +75,10 @@
   <section>
     <h3>Voice</h3>
     <label class="row"><input type="checkbox" id="wakeToggle"> Listen for "Hey Zoro"</label>
+    <p class="small" id="vpState">Zoro listens to anyone's voice.</p>
+    <div class="row"><button class="ghost" id="vpTeach">Teach Zoro my voice</button>
+      <button class="ghost hidden" id="vpForget">Forget my voice</button></div>
+    <p class="small hidden" id="vpPrompt"></p>
     <p class="muted small">The wake word is recognised offline on this PC — nothing is sent until
       you say "Hey Zoro" (or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Z</kbd>). Then the
       conversation goes to your server until it goes quiet. First use downloads a ~40 MB model.</p>

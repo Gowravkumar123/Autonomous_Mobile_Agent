@@ -658,11 +658,67 @@ def _voice_backend(owner: str, device_id: str):
     async def stt(wav: bytes):
         return await stt_detailed(wav, "turn.wav", s.voice_language)
 
+    async def verify(pcm: bytes):
+        """Similarity to the owner's voiceprint (None: no voiceprint / clip too short)."""
+        vp = _voiceprints().get(owner)
+        if vp is None:
+            return None
+        from .voice import speaker
+        e = await asyncio.get_running_loop().run_in_executor(None, speaker.embed, pcm)
+        return None if e is None else speaker.similarity(e, vp)
+
     return Backend(create_task=create, lookup=_lookup, ctl=_ctl,
                    subscribe=app.state.store.subscribe,
                    unsubscribe=app.state.store.unsubscribe,
                    stt=stt, tts=tts_cached,
-                   record_turn=lambda t: app.state.voice.record_turn(t))
+                   record_turn=lambda t: app.state.voice.record_turn(t),
+                   verify=verify, verify_threshold=s.voiceprint_threshold)
+
+
+_VP = None
+
+
+def _voiceprints():
+    global _VP
+    if _VP is None:
+        from pathlib import Path as _P
+
+        from .voice.speaker import VoiceprintStore
+        _VP = VoiceprintStore(_P(app.state.settings.voiceprint_path))
+    return _VP
+
+
+class VoiceprintClip(BaseModel):
+    pcm_b64: str            # 16 kHz mono PCM16, a few seconds of the user reading aloud
+
+
+@app.post("/v1/voice/voiceprint")
+async def voiceprint_add(body: VoiceprintClip, p: Principal = Depends(principal)):
+    """Teach Zoro the user's voice (one clip per call; 3 clips recommended). Only the
+    256-number voiceprint is kept — never the audio."""
+    import base64 as _b64
+    try:
+        pcm = _b64.b64decode(body.pcm_b64, validate=True)
+    except Exception:
+        raise HTTPException(400, "bad audio")
+    if not 16000 * 2 * 2 <= len(pcm) <= 16000 * 2 * 30:
+        raise HTTPException(400, "send 2-30 seconds of 16 kHz mono PCM16")
+    from .voice import speaker
+    e = await asyncio.get_running_loop().run_in_executor(None, speaker.embed, pcm)
+    if e is None:
+        raise HTTPException(400, "clip too short")
+    return {"ok": True, "clips": _voiceprints().add(p.sub, e)}
+
+
+@app.get("/v1/voice/voiceprint")
+async def voiceprint_status(p: Principal = Depends(principal)):
+    return {"clips": _voiceprints().clips(p.sub)}
+
+
+@app.delete("/v1/voice/voiceprint")
+async def voiceprint_clear(p: Principal = Depends(principal)):
+    _voiceprints().clear(p.sub)
+    return {"ok": True}
 
 
 def _voice_cfg(mode: str):

@@ -85,6 +85,37 @@
     },
   });
   $('micBtn').addEventListener('click', () => voice.talk());
+
+  // "Only my voice": read 3 sentences; the server keeps only a voiceprint (no audio).
+  const VP_LINES = ['Hey Zoro, open YouTube and play some music for me.',
+                    'Please send a message to my friend saying I will be late today.',
+                    'What is the weather like in my city this evening?'];
+  function renderVoiceprint(clips) {
+    $('vpState').textContent = clips > 0
+      ? `Zoro knows your voice (${clips} sample${clips > 1 ? 's' : ''}) — it ignores other people.`
+      : "Zoro listens to anyone's voice.";
+    $('vpForget').classList.toggle('hidden', !clips);
+    $('vpTeach').textContent = clips > 0 ? 'Retrain my voice' : 'Teach Zoro my voice';
+  }
+  $('vpTeach').addEventListener('click', async () => {
+    $('vpTeach').disabled = true;
+    try {
+      send({ type: 'voiceprint_clear' });
+      for (let i = 0; i < VP_LINES.length; i++) {
+        $('vpPrompt').classList.remove('hidden');
+        $('vpPrompt').textContent = `Read aloud (${i + 1}/${VP_LINES.length}): "${VP_LINES[i]}"`;
+        await new Promise((r) => setTimeout(r, 900));
+        const pcm = await voice.recordClip(5000);
+        send({ type: 'voiceprint_add', pcm_b64: pcm });
+      }
+      $('vpPrompt').textContent = 'Done — Zoro will now focus on your voice.';
+    } catch (e) {
+      $('vpPrompt').textContent = `Couldn't record: ${e.message || e}`;
+    } finally {
+      $('vpTeach').disabled = false;
+    }
+  });
+  $('vpForget').addEventListener('click', () => send({ type: 'voiceprint_clear' }));
   $('wakeToggle').addEventListener('change', async (e) => {
     await window.zoro.setWake(e.target.checked);
     voice.setWake(e.target.checked);
@@ -116,6 +147,7 @@
       case 'permissions': return renderPerms(ev.always || []);
       case 'chrome_profiles': return renderProfiles(ev);
       case 'canva': return onCanva(ev);
+      case 'voiceprint': return renderVoiceprint(ev.clips || 0);
       case 'error': return onError(ev);
       case 'voice': return voice.onServerEvent(ev.event);
     }
@@ -139,6 +171,7 @@
   function onHello(h) {
     hello = h;
     renderCanva(!!h.canva_connected);
+    if (h.paired) send({ type: 'voiceprint_status' });
     $('pairView').classList.toggle('hidden', h.paired);
     $('mainView').classList.toggle('hidden', !h.paired);
     if (!h.paired) { setStatus('warn', 'Not paired'); $('pairServer').value = h.server || ''; }

@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     # Whisper language. Auto-detect ("") turned room noise into Arabic/Spanish/Italian
     # "speech" live on the phone; pin the user's language.
     voice_language: str = "en"
+    # "Only my voice": utterances whose voiceprint similarity is below this are ignored
+    # (WeSpeaker ResNet34; same speaker ~0.8+, others ~0.2 in tests). Stored per owner.
+    voiceprint_threshold: float = 0.45
+    voiceprint_path: str = "voiceprints/voiceprints.json"
     voice_task_confidence: float = 0.55  # spoken new tasks below this are read back first
     voice_ice_servers: str = "stun:stun.l.google.com:19302"   # WebRTC (comma-separated)
 

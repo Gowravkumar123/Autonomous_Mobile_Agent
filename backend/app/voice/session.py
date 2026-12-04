@@ -23,7 +23,7 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Optional
 
 from .audio import FRAME_BYTES, FRAME_MS, Vad, frames, pcm_to_wav, wav_to_pcm16k
 
@@ -103,6 +103,10 @@ class Backend:
     stt: Callable[[bytes], Awaitable[tuple[str, float]]]
     tts: Callable[[str], Awaitable[bytes | None]]
     record_turn: Callable[[dict], None] = lambda t: None
+    # Speaker check: similarity of an utterance to the owner's voiceprint, or None when
+    # there is no voiceprint / the clip is too short to judge.
+    verify: Callable[[bytes], Awaitable[Optional[float]]] | None = None
+    verify_threshold: float = 0.45
 
 
 @dataclass
@@ -193,6 +197,7 @@ class VoiceSession:
         # needed). Live: "Stop it." was ignored as "not addressed".
         self._engaged = False
         self._last_busy = 0.0
+        self._verified = False          # the current turn passed the voiceprint check
 
     # ------------------------------------------------------------------ #
     # lifecycle
@@ -341,9 +346,16 @@ class VoiceSession:
             source, payload, speech_ms, overlapped = await self._turns.get()
             try:
                 if source in ("audio", "ptt"):
+                    # Only the user's voice: check the voiceprint BEFORE transcribing, so
+                    # other people's talk is dropped (and never sent to the STT service).
+                    sim = await self._speaker(payload) if source == "audio" else None
+                    if sim is not None and sim < self.b.verify_threshold:
+                        self._record_ignored("other_speaker", speech_ms, sim)
+                        continue
                     t0 = time.monotonic()
                     text, conf = await self.b.stt(pcm_to_wav(payload))
                     stt_ms = int((time.monotonic() - t0) * 1000)
+                    self._verified = sim is not None
                     await self._handle_turn("voice", text, stt_ms, conf, speech_ms, overlapped,
                                             addressed=(source == "ptt"))
                 else:
@@ -351,6 +363,23 @@ class VoiceSession:
             except Exception:
                 log.exception("voice turn failed")
                 self.say("Sorry, something went wrong handling that.")
+
+    async def _speaker(self, pcm: bytes) -> Optional[float]:
+        if self.b.verify is None:
+            return None
+        try:
+            return await self.b.verify(pcm)
+        except Exception as e:                       # never lose a turn to the checker
+            log.info("speaker check failed: %s", e)
+            return None
+
+    def _record_ignored(self, why: str, speech_ms: int, sim: float) -> None:
+        turn = {"turn_id": uuid.uuid4().hex[:16], "session_id": self.id, "owner": self.owner,
+                "source": "voice", "transcript": "", "confidence": 0.0,
+                "speech_ms": speech_ms, "stt_ms": 0, "intent": f"ignored_{why}",
+                "task_id": self.task_id, "speaker_similarity": round(sim, 3)}
+        self.turns.append(turn)
+        self.b.record_turn(turn)
 
     async def _handle_turn(self, source: str, text: str, stt_ms: float, conf: float,
                            speech_ms: int, overlapped: bool = False,
@@ -417,6 +446,10 @@ class VoiceSession:
         named = False
         if source == "voice":
             gated = self._noise_gate(text, conf, speech_ms, overlapped)
+            if gated is not None and gated[1] == "unclear" and self._engaged:
+                # Desktop conversation: unclear speech is usually someone else in the room
+                # (live: "Sorry, I didn't catch that" answered people chatting nearby).
+                return ("", "ignored_noise")
             if gated is not None:
                 # Only ask "say that again?" when Zoro is actually listening to the user.
                 if gated[1] == "unclear" and not (addressed or self.attention_open()):
@@ -514,7 +547,10 @@ class VoiceSession:
             # Something said TO Zoro while it works is an instruction for the running task
             # (live: "Roshini." and "I said happy birthday Roshini" were ignored as "busy"
             # and Zoro kept editing "happy"). Stray filler ("A.", "okay") stays ignored.
-            if explicit and _has_content(text):
+            # Without a voiceprint, only a CLEAR voice may change the running task (live:
+            # "No, I don't think so." from someone nearby, 0.46, was taken as an instruction).
+            clear = self._verified or conf >= 0.5 or source != "voice"
+            if explicit and clear and _has_content(text):
                 ok = await self.b.ctl(self.task_id, "guide", text=text)
                 if ok:
                     return ("Got it.", "guide")

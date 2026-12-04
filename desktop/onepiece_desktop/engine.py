@@ -480,6 +480,20 @@ class Engine:
             text = str(m.get("text") or "").strip()
             if tid and text:
                 await self._api("POST", f"/v1/tasks/{tid}/guide", {"text": text[:400]})
+        elif t in ("voiceprint_add", "voiceprint_clear", "voiceprint_status"):
+            # "Only my voice": the server turns each clip into a voiceprint (keeps no audio).
+            try:
+                if t == "voiceprint_add":
+                    r = await self._api("POST", "/v1/voice/voiceprint",
+                                        {"pcm_b64": str(m.get("pcm_b64") or "")})
+                elif t == "voiceprint_clear":
+                    await self._api("DELETE", "/v1/voice/voiceprint")
+                    r = {"clips": 0}
+                else:
+                    r = await self._api("GET", "/v1/voice/voiceprint")
+                await self.emit({"type": "voiceprint", "clips": int(r.get("clips") or 0)})
+            except Exception as ex:
+                await self.emit({"type": "error", "message": f"voice training: {ex}"[:200]})
         elif t == "canva_connect":
             await self.emit({"type": "canva", "state": "signing_in"})
             err = await self.canva.connect()

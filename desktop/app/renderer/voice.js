@@ -50,7 +50,30 @@
       return 10 * Math.log10(s / f32.length + 1e-12);
     }
 
+    // Voice enrolment ("teach Zoro my voice"): capture a clip of raw mic audio locally.
+    let recBuf = null;
+    async function recordClip(ms) {
+      if (state === 'live') throw new Error('finish the conversation first');
+      const wasOff = state === 'off';
+      await openMic();
+      recBuf = [];
+      await new Promise((r) => setTimeout(r, ms));
+      const chunks = recBuf; recBuf = null;
+      if (wasOff && !wakeOn) closeMic();
+      const n = chunks.reduce((a, c) => a + c.length, 0);
+      const pcm = new Int16Array(n);
+      let o = 0;
+      for (const c of chunks) for (let i = 0; i < c.length; i++) {
+        const v = Math.max(-1, Math.min(1, c[i])); pcm[o++] = v < 0 ? v * 0x8000 : v * 0x7fff;
+      }
+      let bin = '';
+      const bytes = new Uint8Array(pcm.buffer);
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoa(bin);
+    }
+
     function onAudio(f32) {
+      if (recBuf) recBuf.push(f32.slice(0));
       if (state === 'wake') {
         preroll.push(f32);
         let ms = 0;
@@ -265,7 +288,7 @@
     }
 
     return {
-      talk, setWake, goLive, endLive, playFrame, onServerEvent,
+      talk, setWake, goLive, endLive, playFrame, onServerEvent, recordClip,
       get state() { return state; },
       get wake() { return wakeOn; },
     };
