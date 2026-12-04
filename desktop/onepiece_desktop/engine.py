@@ -252,6 +252,10 @@ class Engine:
                 apps=self.cfg.get("apps") or default_apps(self.cfg.get("chrome_profile", "")),
                 overview=True,
                 own_exes=OWN_EXES + tuple(self.cfg.get("own_exes") or ()))
+            if self.cfg.get("web_mode", True) and self.input_mode == "mouse":
+                # Web tasks run in Zoro's own Chrome over DevTools (not the user's mouse).
+                from .webdrive import ZoroBrowser
+                self.desktop.web = ZoroBrowser(self.home, self.desktop.apps)
         self.agent = DesktopAgent(self.cfg["server"], self.cfg["device_id"], self.cfg["token"],
                                   self.desktop, self.safety, on_push=self._on_push,
                                   gate=self._gate, on_screen=self._on_screen,
@@ -546,6 +550,7 @@ class Engine:
         self._sync_allowed()
         if self.desktop is not None:
             self.desktop.target_hwnd = 0         # start from the overview, not the foreground
+            self.desktop.web_active = False
         r = await self._api("POST", "/v1/tasks", {"prompt": prompt, "executor": "desktop"})
         self.task_id, self.task_state = r["task_id"], r.get("state", "CREATED")
         await self.emit({"type": "task", "task_id": self.task_id, "state": self.task_state,

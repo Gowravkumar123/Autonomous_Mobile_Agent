@@ -1,0 +1,301 @@
+"""
+Zoro's own browser, driven over Chrome's DevTools protocol (the browser-use / Playwright
+approach) instead of Windows UI Automation + real mouse clicks.
+
+Why: live, web tasks failed mechanically — Canva text could not be reached by clicking,
+clicks were refused when the window was behind the user's apps ("isn't in front"), covered
+windows stopped rendering, the user's mouse got taken over. Over DevTools the page is read
+from its DOM (every interactive element, indexed) and elements are clicked/typed DIRECTLY:
+no focus, no mouse, works while the user keeps using the PC.
+
+- The user's installed Chrome, with Zoro's OWN profile (~/.onepiece/chrome): Chrome refuses
+  DevTools on the main profile; the user signs in to their sites there once, and the logins
+  persist. The window is visible (with Chrome's "controlled by automated software" bar).
+- Flags keep pages rendering when the window is covered or minimized.
+- JS dialogs ("Confirm booking?") are DISMISSED, never accepted; downloads are off.
+- Runs on the UIA worker thread (Playwright's sync API is bound to one thread).
+"""
+from __future__ import annotations
+
+import base64
+import logging
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger("onepiece.web")
+
+ARGS = ["--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+        "--disable-background-timer-throttling", "--no-first-run",
+        "--no-default-browser-check"]
+
+# Walk the visible DOM; tag elements with data-agent-ref so actions can target them.
+_SERIALIZE_JS = r"""
+(maxEls) => {
+  const INTERACTIVE = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],'
+    + '[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=option],[role=textbox],'
+    + '[onclick],[contenteditable=""],[contenteditable=true],label[for],[tabindex]:not([tabindex="-1"])';
+  const NONCLICK_INPUT = ['text','search','email','tel','url','password','number','date','time'];
+  document.querySelectorAll('[data-agent-ref]').forEach(e => e.removeAttribute('data-agent-ref'));
+  const vis = (el) => {
+    const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+    return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && s.display !== 'none'
+      && parseFloat(s.opacity || '1') > 0.05 && r.bottom > 0 && r.top < innerHeight * 2.5
+      && r.right > 0 && r.left < innerWidth;
+  };
+  const out = []; let next = 0;
+  const dialogs = [...document.querySelectorAll('[role=dialog],[role=alertdialog],dialog[open]')]
+    .filter(vis);
+  const roots = dialogs.length ? dialogs.concat([document.body]) : [document.body];
+  const seen = new Set();
+  const walk = (node, depth, parentRef, inInteractive) => {
+    for (const el of node.children) {
+      if (out.length >= maxEls) return;
+      if (seen.has(el)) continue;
+      if (['SCRIPT','STYLE','NOSCRIPT','TEMPLATE','svg'].includes(el.tagName)) continue;
+      if (!vis(el)) continue;
+      seen.add(el);
+      const tag = el.tagName.toLowerCase();
+      const interactive = el.matches(INTERACTIVE);
+      const own = [...el.childNodes].filter(n => n.nodeType === 3)
+                    .map(n => n.textContent).join(' ').replace(/\s+/g, ' ').trim();
+      let myRef = parentRef;
+      const label = el.getAttribute('aria-label') || el.getAttribute('placeholder')
+                    || el.getAttribute('title') || el.getAttribute('alt') || '';
+      if (interactive || (!inInteractive && (own || label) && (own || label).length < 200)) {
+        myRef = next++;
+        el.setAttribute('data-agent-ref', String(myRef));
+        const r = el.getBoundingClientRect();
+        const type = (el.getAttribute('type') || '').toLowerCase();
+        const editable = (tag === 'input' && (NONCLICK_INPUT.includes(type) || type === ''))
+                         || tag === 'textarea' || el.isContentEditable
+                         || el.getAttribute('role') === 'textbox';
+        let text = interactive ? (el.innerText || el.value || '') : own;
+        const dlg = el.closest('[role=dialog],[role=alertdialog],dialog[open]');
+        out.push({
+          ref: myRef, depth, parent: parentRef,
+          role: el.getAttribute('role') || (type ? `${tag}:${type}` : tag),
+          text: String(text).replace(/\s+/g, ' ').trim().slice(0, 120),
+          desc: ((dlg ? 'IN OPEN DIALOG: ' : '') + label).slice(0, 120),
+          resource_id: el.id || el.getAttribute('name') || '',
+          clickable: interactive && !editable,
+          editable,
+          scrollable: false,
+          checked: (type === 'checkbox' || type === 'radio') ? !!el.checked
+                   : (el.getAttribute('aria-checked') === 'true' ? true : null),
+          enabled: !el.disabled && el.getAttribute('aria-disabled') !== 'true',
+          bounds: [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)],
+        });
+      }
+      walk(el, depth + 1, myRef, inInteractive || interactive);
+    }
+  };
+  for (const root of roots) if (root) walk(root, 0, -1, false);
+  const ae = document.activeElement;
+  const focused = ae && ae.getAttribute ? ae.getAttribute('data-agent-ref') : null;
+  return { title: document.title, url: location.href, elements: out, focused,
+           w: innerWidth, h: innerHeight };
+}
+"""
+
+
+def chrome_exe(apps: dict) -> str:
+    """The installed Chrome binary (from Zoro's app list, else the usual places)."""
+    cmd = (apps or {}).get("chrome", "")
+    m = re.match(r'^"([^"]+chrome\.exe)"', cmd)
+    if m and Path(m.group(1)).is_file():
+        return m.group(1)
+    for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),
+                 os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                 os.environ.get("LOCALAPPDATA", "")):
+        p = Path(base) / r"Google\Chrome\Application\chrome.exe"
+        if base and p.is_file():
+            return str(p)
+    return ""
+
+
+class ZoroBrowser:
+    def __init__(self, home: Path, apps: dict, max_elements: int = 220):
+        self.profile = home / "chrome"
+        self.apps = apps
+        self.max_elements = max_elements
+        self._pw = self._ctx = self.page = None
+        self._meta: dict[int, dict] = {}
+
+    # ------------------------------------------------------------------ lifecycle
+    @property
+    def alive(self) -> bool:
+        try:
+            return self._ctx is not None and bool(self._ctx.pages)
+        except Exception:
+            return False
+
+    def start(self) -> None:
+        if self.alive:
+            return
+        self.close()
+        from playwright.sync_api import sync_playwright
+        exe = chrome_exe(self.apps)
+        if not exe:
+            raise RuntimeError("Google Chrome is not installed")
+        self.profile.mkdir(parents=True, exist_ok=True)
+        self._pw = sync_playwright().start()
+        self._ctx = self._pw.chromium.launch_persistent_context(
+            str(self.profile), executable_path=exe, headless=False, no_viewport=True,
+            accept_downloads=False, args=ARGS)
+        self._ctx.on("page", self._on_new_page)
+        for p in self._ctx.pages:
+            self._wire(p)
+        self.page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
+
+    def close(self) -> None:
+        for obj, how in ((self._ctx, "close"), (self._pw, "stop")):
+            try:
+                if obj is not None:
+                    getattr(obj, how)()
+            except Exception:
+                pass
+        self._ctx = self._pw = self.page = None
+
+    def _wire(self, page) -> None:
+        if getattr(page, "_zoro_wired", False):
+            return
+        page._zoro_wired = True
+        page.on("dialog", lambda d: _safe(d.dismiss))     # never accept "Confirm …?"
+
+    def _on_new_page(self, page) -> None:
+        self._wire(page)
+        self.page = page                                   # follow target=_blank / popups
+
+    def _current(self):
+        pages = [p for p in (self._ctx.pages if self._ctx else []) if not p.is_closed()]
+        if self.page is None or self.page.is_closed():
+            self.page = pages[-1] if pages else (self._ctx.new_page() if self._ctx else None)
+        return self.page
+
+    def _unminimize(self) -> None:
+        """A minimized window has no size: nothing on the page is 'visible' to click or type.
+        Restore Zoro's OWN window via DevTools (it doesn't take keyboard focus)."""
+        try:
+            page = self._current()
+            cdp = self._ctx.new_cdp_session(page)
+            win = cdp.send("Browser.getWindowForTarget")
+            if (win.get("bounds") or {}).get("windowState") == "minimized":
+                cdp.send("Browser.setWindowBounds", {"windowId": win["windowId"],
+                                                     "bounds": {"windowState": "normal"}})
+                time.sleep(0.4)
+            cdp.detach()
+        except Exception as e:
+            log.debug("unminimize: %s", e)
+
+    def _settle(self) -> None:
+        try:
+            self._current().wait_for_load_state("domcontentloaded", timeout=8000)
+        except Exception:
+            pass
+        time.sleep(0.5)                                    # let SPAs render
+
+    # ------------------------------------------------------------------ observe
+    def observe(self) -> dict:
+        self.start()
+        self._unminimize()
+        page = self._current()
+        self._settle()
+        try:
+            dom = page.evaluate(_SERIALIZE_JS, self.max_elements)
+        except Exception as e:                             # navigating mid-evaluate
+            log.debug("serialize retry: %s", e)
+            time.sleep(0.8)
+            dom = page.evaluate(_SERIALIZE_JS, self.max_elements)
+        els = dom.get("elements") or []
+        focused = dom.get("focused")
+        self._meta = {}
+        for e in els:
+            if focused is not None and str(e["ref"]) == str(focused):
+                e["desc"] = ("focused " + e.get("desc", "")).strip()[:120]
+            self._meta[e["ref"]] = {"role": e["role"], "label": e.get("text") or e.get("desc", ""),
+                                    "password": e["role"] == "input:password", "web": True}
+        try:
+            shot = base64.b64encode(page.screenshot(type="jpeg", quality=55)).decode()
+        except Exception:
+            shot = None
+        return {"app_package": "chrome.exe",
+                "activity": f"{dom.get('title', '')} - Zoro Chrome | {dom.get('url', '')}"[:300],
+                "elements": els, "screenshot_b64": shot, "is_keyboard_open": False}
+
+    # ------------------------------------------------------------------ act
+    def open(self, target: str) -> dict:
+        self.start()
+        page = self._current()
+        url = target if re.match(r"^https?://", target or "") else "about:blank"
+        try:
+            if url != "about:blank":
+                page.goto(url, wait_until="domcontentloaded", timeout=25000)
+            page.bring_to_front()
+        except Exception as e:
+            return {"ok": False, "error": f"couldn't open {url}: {str(e)[:120]}"}
+        self._settle()
+        return {"ok": True}
+
+    def act(self, a: dict) -> dict:
+        self.start()
+        self._unminimize()
+        page = self._current()
+        t, ref = a.get("type"), a.get("ref")
+        loc = page.locator(f'[data-agent-ref="{ref}"]').first if ref is not None else None
+        meta = self._meta.get(ref, {}) if ref is not None else {}
+        try:
+            if t == "tap" and loc is not None:
+                loc.click(timeout=8000)
+            elif t == "double_tap" and loc is not None:
+                loc.dblclick(timeout=8000)
+            elif t in ("tap_xy", "double_tap") and a.get("x") is not None:
+                vp = page.evaluate("() => [innerWidth, innerHeight]")
+                x, y = float(a["x"]) * vp[0], float(a["y"]) * vp[1]
+                (page.mouse.dblclick if t == "double_tap" else page.mouse.click)(x, y)
+            elif t == "type":
+                text = a.get("text") or ""
+                if meta.get("password"):
+                    return {"ok": False, "error": "refused: the user must type secrets themselves"}
+                if loc is not None:
+                    try:
+                        loc.fill(text, timeout=6000)          # replaces the field's content
+                    except Exception:
+                        loc.click(timeout=6000)
+                        page.keyboard.press("Control+A")
+                        page.keyboard.insert_text(text)
+                else:
+                    page.keyboard.insert_text(text)          # into the focused element
+            elif t == "enter":
+                (loc.press("Enter", timeout=6000) if loc is not None
+                 else page.keyboard.press("Enter"))
+            elif t in ("scroll", "swipe"):
+                vh = page.evaluate("() => innerHeight")
+                page.mouse.wheel(0, vh * 0.8 * (-1 if a.get("direction") == "up" else 1))
+            elif t == "back":
+                page.go_back(timeout=15000)
+            elif t == "wait":
+                time.sleep(min(float(a.get("seconds") or 1.5), 10))
+            elif t == "open_app":
+                return self.open(a.get("text") or "")
+            else:
+                return {"ok": False, "error": f"unsupported in the browser: {t}"}
+        except Exception as e:
+            return {"ok": False, "error": f"{t} failed: {str(e).splitlines()[0][:160]}"}
+        self._settle()
+        return {"ok": True}
+
+    def title(self) -> str:
+        try:
+            return self._current().title()[:120]
+        except Exception:
+            return ""
+
+
+def _safe(fn) -> Any:
+    try:
+        return fn()
+    except Exception:
+        return None

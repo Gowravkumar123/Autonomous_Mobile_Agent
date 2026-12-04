@@ -529,7 +529,59 @@ def unit_open_url() -> None:
     check(d.app_for_open(url) == "chrome.exe", "...and the permission asked is the browser's")
 
 
+def unit_web_routing() -> None:
+    """Web work goes to Zoro's DevTools browser, other apps to UI Automation."""
+    import onepiece_desktop.uia as uia
+
+    class FakeWeb:
+        def __init__(self):
+            self.calls, self._meta, self.dead = [], {}, False
+
+        def open(self, url):
+            self.calls.append(("open", url))
+            return {"ok": True}
+
+        def act(self, a):
+            self.calls.append(("act", a["type"]))
+            return {"ok": True}
+
+        def observe(self):
+            if self.dead:
+                raise RuntimeError("browser closed")
+            self._meta = {0: {"role": "button", "label": "Search", "web": True}}
+            return {"app_package": "chrome.exe", "activity": "Wikipedia - Zoro Chrome",
+                    "elements": [{"ref": 0, "role": "button", "text": "Search"}]}
+
+        def title(self):
+            return "Wikipedia"
+    d = WindowsDesktop(safety(allowed_processes={"chrome.exe", "notepad.exe"}),
+                       apps={"chrome": '"C:\\\\c\\\\chrome.exe" --new-window about:blank',
+                             "notepad": "notepad.exe"}, overview=True)
+    d.web = w = FakeWeb()
+    launched = []
+    d._open_app = lambda name: launched.append(name) or {"ok": True}
+    check(d.act({"type": "open_app", "text": "https://en.wikipedia.org"})["ok"]
+          and d.web_active and w.calls[-1] == ("open", "https://en.wikipedia.org"),
+          "a URL opens in Zoro's DevTools browser")
+    check(d.observe()["app_package"] == "chrome.exe" and d._meta[0]["web"]
+          and d.act({"type": "tap", "ref": 0})["ok"] and w.calls[-1] == ("act", "tap"),
+          "...and observe/act then go to the browser (no mouse, no focus)")
+    check(d.target_app() == ("chrome.exe", "Wikipedia"), "...permission checks name Chrome")
+    d.act({"type": "open_app", "text": "notepad"})
+    check(not d.web_active and launched == ["notepad"], "another app goes back to UI Automation")
+    d.act({"type": "open_app", "text": "chrome"})
+    w.dead = True
+    d._observe_uia = lambda: {"activity": "Open apps (overview)", "elements": []}
+    check(d.observe()["activity"].startswith("Open apps") and not d.web_active,
+          "browser closed -> falls back to the desktop view")
+    d.safety.allowed_processes.discard("chrome.exe")
+    r = d.act({"type": "open_app", "text": "https://x.com"})
+    check(not r["ok"] and "not allowed" in r["error"], "no Chrome permission -> refused")
+    d.close()
+
+
 async def main() -> None:
+    unit_web_routing()
     unit_open_url()
     unit_xy_click_guard()
     unit_safety()

@@ -251,6 +251,10 @@ class WindowsDesktop:
         self.screenshots = screenshots
         self.target_hwnd = 0
         self._launched: dict[str, int] = {}     # app key -> window this companion opened
+        # Zoro's own browser over DevTools (webdrive.ZoroBrowser), set by the engine. While
+        # `web_active`, observe/act go to it instead of UI Automation + the real mouse.
+        self.web = None
+        self.web_active = False
         self._refs: dict[int, Any] = {}
         self._meta: dict[int, dict] = {}
         self._pool = ThreadPoolExecutor(1, thread_name_prefix="uia", initializer=self._init_com)
@@ -266,6 +270,11 @@ class WindowsDesktop:
         return await asyncio.get_running_loop().run_in_executor(self._pool, fn, *args)
 
     def close(self) -> None:
+        if self.web is not None:                 # Playwright's sync API: its own thread
+            try:
+                self._pool.submit(self.web.close).result(timeout=10)
+            except Exception:
+                pass
         self._pool.shutdown(wait=False, cancel_futures=True)
 
     # ---- window targeting --------------------------------------------------
@@ -295,6 +304,8 @@ class WindowsDesktop:
     # ---- what would an action touch? (for per-app permission prompts) ---------
     def target_app(self) -> tuple[str, str]:
         """(exe, window title) of the window the next observe/act would use."""
+        if self.web_active and self.web is not None:
+            return "chrome.exe", self.web.title()
         win = self._target()
         if win is None:
             return "", ""
@@ -347,7 +358,24 @@ class WindowsDesktop:
                 "elements": els[:60], "screenshot_b64": None}
 
     # ---- observe -----------------------------------------------------------
+    def _web_ok(self) -> str:
+        """'' if the web driver may act now, else why not."""
+        if not self.safety.process_allowed("chrome.exe"):
+            return "refused: chrome.exe is not allowed (the user hasn't allowed Chrome)"
+        return ""
+
     def observe(self) -> dict:
+        if self.web_active and self.web is not None:
+            try:
+                o = self.web.observe()
+                self._refs, self._meta = {}, dict(self.web._meta)
+                return o
+            except Exception as e:                       # browser closed/crashed
+                log.info("web observe failed (%s) — back to the desktop view", e)
+                self.web_active = False
+        return self._observe_uia()
+
+    def _observe_uia(self) -> dict:
         lost = bool(self.target_hwnd) and not user32.IsWindow(self.target_hwnd)
         win = self._target()
         self._refs, self._meta = {}, {}
@@ -605,7 +633,25 @@ class WindowsDesktop:
             time.sleep(min(float(a.get("seconds") or 1.0), 10))
             return {"ok": True}
         if t == "open_app":
-            return self._open_app(a.get("text") or "")
+            name = a.get("text") or ""
+            if self.web is not None and (_web_url(name) or
+                                         self._app_key(name.strip().lower()) in ("chrome", "edge")):
+                # Web work goes to Zoro's browser (DevTools), not the user's mouse.
+                why = self._web_ok()
+                if why:
+                    return {"ok": False, "error": why}
+                self.web_active, self.target_hwnd = True, 0
+                try:
+                    return self.web.open(_web_url(name) or "about:blank")
+                except Exception as e:
+                    self.web_active = False
+                    log.info("Zoro browser unavailable (%s) — using the desktop", e)
+            else:
+                self.web_active = False
+            return self._open_app(name)
+        if self.web_active and self.web is not None:
+            why = self._web_ok()
+            return {"ok": False, "error": why} if why else self.web.act(a)
         win = self._target()
         if win is None:
             return {"ok": False, "error": "no target window"}
