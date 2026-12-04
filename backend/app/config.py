@@ -112,6 +112,7 @@ class Settings(BaseSettings):
     # Self-hosted SearXNG (deploy/searxng): e.g. http://127.0.0.1:8888. Empty = DuckDuckGo
     # (blocked from data-centre IPs) -> Wikipedia only.
     searxng_url: str = ""
+    search_region: str = "en-IN"      # web search region (SearXNG language / DuckDuckGo kl)
     browser_max_sessions: int = 2      # concurrent browser tasks (resource limit)
 
     # Tools (built-in + MCP servers). The MCP config file is gitignored (it may reference

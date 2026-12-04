@@ -119,9 +119,24 @@ def _unwrap_ddg(href: str) -> str:
     return q.get("uddg", [href])[0]
 
 
+def _region() -> tuple[str, str]:
+    """(SearXNG language, DuckDuckGo kl) for the user's region (SEARCH_REGION, default
+    en-IN). Live: "Who wrote Wings of Fire?" found only the US fantasy series — never
+    A.P.J. Abdul Kalam's autobiography — with an unregioned search."""
+    try:
+        from ..config import get_settings
+        reg = (get_settings().search_region or "").strip()
+    except Exception:
+        reg = ""
+    if not reg or "-" not in reg:
+        return "en", "wt-wt"
+    lang, cc = reg.split("-", 1)
+    return reg, f"{cc.lower()}-{lang.lower()}"
+
+
 async def _ddg(client: httpx.AsyncClient, url: str, query: str, n: int) -> list[dict]:
     try:
-        r = await client.post(url, data={"q": query})
+        r = await client.post(url, data={"q": query, "kl": _region()[1]})
     except httpx.HTTPError:
         return []
     if r.status_code != 200:            # 202 = bot challenge (typical from data centres)
@@ -153,7 +168,7 @@ async def _searxng(client: httpx.AsyncClient, base: str, query: str, n: int) -> 
     try:
         r = await client.get(base.rstrip("/") + "/search",
                              params={"q": query, "format": "json", "safesearch": 1,
-                                     "language": "en"})
+                                     "language": _region()[0]})
         data = r.json() if r.status_code == 200 else {}
     except (httpx.HTTPError, ValueError):
         return []

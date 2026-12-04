@@ -111,7 +111,11 @@ ANSWER_SYSTEM = (
     "article was presented as yesterday's result). No such date -> found=false. CURRENT "
     "FACTS (who holds an office, population, a price, a record): answer from the most "
     "recent information in the results and say 'as of <year>' when the results give one. "
-    "TIMELESS facts (capitals, definitions, history): just answer. If the results don't "
+    "TIMELESS facts (capitals, definitions, history): just answer. AMBIGUOUS names: if the "
+    "results show two or more well-known things with that name (e.g. the book 'Wings of "
+    "Fire' = A.P.J. Abdul Kalam's autobiography AND Tui T. Sutherland's fantasy series), "
+    "answer for each in one short sentence — the user is in India, so put the Indian one "
+    "first. If the results don't "
     "clearly answer the question, set found=false — do not guess. Reply as JSON: `answer` "
     "(str), `source` (the URL you used), `found` (bool)."
 )
