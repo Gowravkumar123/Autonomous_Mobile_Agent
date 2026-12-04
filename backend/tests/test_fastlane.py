@@ -203,7 +203,27 @@ async def questions() -> None:
           "no clear (dated) answer in the results -> the full agent takes over, no guess")
 
 
+def canva_first_step() -> None:
+    """Canva designs start at the template RESULTS (live: typing 'wedding card' into
+    Canva's search 5 times left birthday templates on screen)."""
+    from app.agent.intent import canva_template_steps as steps
+    cases = {
+        "Can you open Chrome and design a Canva template saying Happy Marry Life, Roshan?":
+            "q=wedding%20card",
+        "create a best design greeting card in canva saying happy birthday shivani":
+            "q=birthday%20card",
+        "make a diwali poster in canva": "q=diwali%20poster",
+    }
+    for p, q in cases.items():
+        s = steps(p)
+        check(s and s[0].startswith("Open https://www.canva.com/search/templates?") and q in s[0],
+              f"canva: {p[:40]!r} -> {q}")
+    check(steps("open notepad") == [] and steps("make a birthday card") == [],
+          "not a Canva design -> the model plans as usual")
+
+
 async def main() -> None:
+    canva_first_step()
     await questions()
     unit_parse()
     await controller_fast_lane()

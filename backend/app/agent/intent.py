@@ -147,7 +147,46 @@ async def make_plan(task: Task, llm: LLMRouter) -> None:
         task.plan = [line.strip() for line in skill.playbook.splitlines() if line.strip()]
         task.approval_boundary = skill.approval_boundary
 
+    canva = canva_template_steps(task.prompt, task.app_hint)
+    if canva:
+        # Deterministic start for Canva designs (live: the model planned "open canva.com ->
+        # search" and then typed 'wedding card' 5 times while birthday templates showed).
+        rest = [st for st in task.plan if not re.search(
+            r"\b(open|go to|navigate)\b.*canva|\bsearch\b|\btemplate results\b", st, re.I)]
+        task.plan = canva + rest[:4]
     task.log("note", "plan created", steps=task.plan, approval_boundary=task.approval_boundary)
+
+
+# Canva design requests: occasion + format -> the template results URL (verified live:
+# /search/templates?q=wedding%20card listed 67 wedding templates and no birthday ones).
+_DESIGN = re.compile(r"\b(card|poster|flyer|invitation|invite|banner|post|greeting|design|"
+                     r"template|brochure|certificate|logo|resume|menu|pamphlet)\b", re.I)
+_OCCASIONS = [(r"marri|marry|wedding|shaadi|nikah|bride|groom", "wedding"),
+              (r"engage", "engagement"), (r"anniversar", "anniversary"),
+              (r"birthday|bday", "birthday"), (r"baby shower", "baby shower"),
+              (r"diwali", "diwali"), (r"christmas|xmas", "christmas"), (r"new year", "new year"),
+              (r"eid", "eid"), (r"pongal|sankranti", "pongal"), (r"holi\b", "holi"),
+              (r"graduat", "graduation"), (r"farewell", "farewell"), (r"retire", "retirement"),
+              (r"housewarming|griha", "housewarming"), (r"thank", "thank you"),
+              (r"congrat", "congratulations"), (r"get well", "get well soon"),
+              (r"sale|offer|discount", "sale"), (r"event|party", "party")]
+_FORMATS = [(r"invitation|invite", "invitation"), (r"poster", "poster"), (r"flyer", "flyer"),
+            (r"banner", "banner"), (r"instagram|insta|post\b", "instagram post"),
+            (r"brochure", "brochure"), (r"certificate", "certificate"), (r"logo", "logo"),
+            (r"resume|cv\b", "resume"), (r"menu", "menu"), (r"pamphlet", "flyer")]
+
+
+def canva_template_steps(prompt: str, app_hint: str = "") -> list[str]:
+    """The first plan steps for a Canva design, or [] if this isn't one."""
+    text = f"{prompt} {app_hint}"
+    if not re.search(r"\bcanva\b", text, re.I) or not _DESIGN.search(prompt or ""):
+        return []
+    occ = next((name for pat, name in _OCCASIONS if re.search(pat, prompt, re.I)), "")
+    fmt = next((name for pat, name in _FORMATS if re.search(pat, prompt, re.I)), "card")
+    q = " ".join(x for x in (occ, fmt) if x)
+    url = "https://www.canva.com/search/templates?q=" + q.replace(" ", "%20")
+    return [f"Open {url} (the '{q}' template results)",
+            "Click a matching template ('Preview, <name>, template'), then 'Customise this template'"]
 
 
 # "Remember ...", "forget ...", "note that ...", "keep in mind ..." at the START of a
