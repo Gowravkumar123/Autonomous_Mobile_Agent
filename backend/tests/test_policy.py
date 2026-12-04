@@ -161,6 +161,27 @@ def test_secret_words_match_whole_words_only():
         assert d.needs_approval and d.risk_level == 4, label
 
 
+def test_turning_the_pc_off_is_never_automatic():
+    """Live: "close all tabs and turn off the system" ran 90 s trying the power menu."""
+    pe = PolicyEngine(spend_threshold=0)
+    screen = _screen(UiElement(ref=0, role="MenuItem", text="Shut down", clickable=True),
+                     UiElement(ref=1, role="MenuItem", text="Restart", clickable=True),
+                     UiElement(ref=2, role="Button", text="Sign out", clickable=True),
+                     UiElement(ref=3, role="Button", text="Close tab", clickable=True))
+    for ref in (0, 1, 2):
+        d = pe.evaluate(AgentAction(type=ActionType.TAP, ref=ref), screen)
+        assert d.needs_approval and d.risk_level == 4, ref
+    d = pe.evaluate(AgentAction(type=ActionType.TYPE, ref=None, text="shutdown /s /t 0"), screen)
+    assert d.needs_approval and d.risk_level == 4
+    d = pe.evaluate(AgentAction(type=ActionType.TYPE, ref=None, text="Stop-Computer -Force"), screen)
+    assert d.needs_approval and d.risk_level == 4
+    d = pe.evaluate(AgentAction(type=ActionType.TAP, ref=3), screen)
+    assert d.allow and not d.needs_approval            # closing a tab is fine
+    d = pe.evaluate(AgentAction(type=ActionType.TYPE, ref=None, text="how to turn off dark mode"),
+                    screen)
+    assert d.allow and not d.needs_approval             # a search is not a power command
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

@@ -45,6 +45,13 @@ SECRET_FIELDS = ["otp", "pin", "cvv", "password", "card number", "security code"
                  "pincode", "mpin", "upi pin", "passcode", "passwd", "verification code",
                  "one time password"]
 
+# Turning the computer off / signing the user out: never automatic (live: "close all tabs
+# and turn off the system" ran for 90 s trying Alt+F4, Ctrl+Alt+Delete and the power
+# menu). Level 4 — the user does it themselves; a spoken "yes" can't approve it.
+SYSTEM_POWER = ["shut down", "shutdown", "restart", "reboot", "sign out", "log off", "log out",
+                "turn off", "power off", "hibernate", "stop-computer", "restart-computer"]
+# Typed text is judged only by real power COMMANDS ("how to turn off dark mode" is a search).
+SYSTEM_POWER_COMMANDS = ["shutdown", "stop-computer", "restart-computer", "logoff", "shutdown.exe"]
 APPROVE = ActionType.REQUEST_APPROVAL
 
 
@@ -81,6 +88,19 @@ class PolicyEngine:
                     _contains_word((action.text or "").lower(), SECRET_FIELDS):
                 return self._as_approval(
                     action, 4, "field requires a secret (OTP/PIN/CVV/password)", screen_text)
+
+        # (b2) Shutting down / restarting / signing out the PC -> the user's own decision.
+        power_target = ""
+        if action.type in (ActionType.TYPE, ActionType.OPEN_APP):
+            power_target = (action.text or "").lower()
+        elif action.type in (ActionType.TAP, ActionType.DOUBLE_TAP):
+            power_target = _element_label(action.ref, screen)
+        elif action.type == ActionType.TAP_XY:
+            power_target = _label_at(action.x, action.y, screen) or ""
+        words = SYSTEM_POWER_COMMANDS if action.type == ActionType.TYPE else SYSTEM_POWER
+        if _contains_word(power_target.lower(), words):
+            return self._as_approval(action, 4, f"turns off / restarts / signs out the computer: "
+                                     f"{power_target[:60]!r}", screen_text)
 
         # (c) Financial / authentication SCREEN -> level 4 pause, whatever the action.
         if _contains(screen_text, FINANCIAL_SCREEN):

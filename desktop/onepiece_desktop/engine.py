@@ -401,6 +401,15 @@ class Engine:
             return
         if t.get("state") in TERMINAL:
             return
+        # A NEW spoken request is the same "carry on" as a typed one: release a kill switch
+        # left from the previous task (live: every voice task was stopped at its first
+        # action by a STOP file from an earlier, cancelled task).
+        reason = self.safety.engaged or (self.safety.check_kill()
+                                         if self.safety.stop_file.exists() else "")
+        if reason:
+            self.safety.reset_kill()
+            self.safety.log({"event": "kill_switch_reset", "reason": "new task by voice"})
+            await self.emit(self.hello())
         self.perms.new_task()
         self._denied.clear()
         self._sync_allowed()
