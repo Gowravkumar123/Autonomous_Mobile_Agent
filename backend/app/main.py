@@ -242,6 +242,7 @@ def _task_view(task: Task, full: bool = False) -> dict:
 def _git_version() -> str:
     """The commit this process RUNS (read once at start): confirms a deploy took effect
     (live: a fix was 'deployed' but the server still ran the previous code)."""
+    import os
     import subprocess
     try:
         return subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True,
