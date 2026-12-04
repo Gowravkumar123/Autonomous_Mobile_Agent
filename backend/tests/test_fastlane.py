@@ -1,0 +1,161 @@
+"""Fast lane: obvious commands run directly (no intent/plan/model calls); everything else
+goes to the full agent unchanged.
+
+    python -m tests.test_fastlane
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+
+os.environ["DATABASE_URL"] = ""
+os.environ["REDIS_URL"] = ""
+os.environ["EMBEDDING_BACKEND"] = "hashing"
+os.environ["GROQ_API_KEY"] = ""
+os.environ["GEMINI_API_KEY"] = ""
+os.environ["MCP_CONFIG_PATH"] = "does-not-exist.json"
+
+from app.agent.controller import AgentController      # noqa: E402
+from app.agent.fastlane import parse                  # noqa: E402
+from app.agent.memory import MemoryManager            # noqa: E402
+from app.agent.state import Task, TaskState           # noqa: E402
+from app.config import Settings                       # noqa: E402
+from app.llm.router import LLMRouter                  # noqa: E402
+from app.policy.engine import PolicyEngine            # noqa: E402
+from app.store import TaskStore                       # noqa: E402
+from app.tools.base import ToolResult                 # noqa: E402
+from app.tools.registry import ToolRegistry           # noqa: E402
+from app.ws import DeviceRegistry                     # noqa: E402
+
+PASS = 0
+
+
+def check(cond: bool, label: str) -> None:
+    global PASS
+    assert cond, f"FAIL: {label}"
+    PASS += 1
+    print(f"PASS {label}")
+
+
+def unit_parse() -> None:
+    hits = {
+        "Hey Zoro, can you play a trending Telugu song on YouTube?": ("play", "trending Telugu song"),
+        "play shape of you": ("play", "shape of you"),
+        "What is the weather in Hyderabad?": ("weather", "Hyderabad"),
+        "How is the weather in Bangalore now?": ("weather", "Bangalore"),
+        "open youtube": ("open_url", "https://www.youtube.com"),
+        "Open github.com please": ("open_url", "https://github.com"),
+        "go to www.wikipedia.org/wiki/India": ("open_url", "https://www.wikipedia.org/wiki/India"),
+        "open notepad": ("open_app", "notepad"),
+    }
+    for p, want in hits.items():
+        c = parse(p)
+        check(c is not None and (c.kind, c.arg) == want, f"fast: {p!r} -> {want}")
+    for p in ("open chrome and search for IPOs", "play chess with me", "play a song on spotify",
+              "open vs code", "design a canva card", "what is the weather",
+              "can you open Chrome and design a Canva template saying Happy Married Life",
+              "play songs and then open notepad", "book two movie tickets"):
+        check(parse(p) is None, f"full agent: {p!r}")
+
+
+class FakeDesktop:
+    kind = "desktop"
+
+    def __init__(self, device_id: str, refuse: str = ""):
+        self.device_id = device_id
+        self.acts: list[dict] = []
+        self.refuse = refuse
+
+    async def request(self, type_, timeout=60.0, **data):
+        if type_ == "act":
+            self.acts.append(data.get("action") or {})
+            return {"ok": False, "error": self.refuse} if self.refuse else {"ok": True}
+        return {"screen": {"app_package": "desktop", "activity": "Open apps", "elements": []}}
+
+    async def push(self, *a, **k): ...
+    def on_message(self, m): ...
+    def fail_all(self, e): ...
+
+
+async def make(refuse: str = ""):
+    devices = DeviceRegistry()
+    tools = ToolRegistry({})
+    await tools.start()
+    calls: list[tuple] = []
+
+    async def fake_call(spec, args, task_id=""):
+        calls.append((spec.name, args))
+        if spec.name == "youtube.search":
+            return ToolResult(True, "1. Song — https://www.youtube.com/watch?v=abc123",
+                              [{"title": "Yeshanagula | The Paradise",
+                                "url": "https://www.youtube.com/watch?v=abc123"}])
+        if spec.name == "weather.current":
+            return ToolResult(True, "Hyderabad, Telangana, India: overcast, 26.3 °C.", {})
+        return ToolResult(False, error="unexpected")
+    tools.call = fake_call                                   # type: ignore[assignment]
+    c = AgentController(LLMRouter(Settings(groq_api_key="", gemini_api_key="")),
+                        PolicyEngine(0), devices, TaskStore(), MemoryManager())
+    c.tools = tools
+    llm_calls: list[str] = []
+
+    async def no_llm(*a, **k):
+        llm_calls.append("llm")
+        raise AssertionError("the fast lane must not call the model")
+    c.llm.complete_json = c.llm.complete_json_fast = c.llm.complete_json_think = no_llm
+    dev = FakeDesktop("desktop-fl", refuse)
+    devices.add(dev)                                         # type: ignore[arg-type]
+    return c, dev, calls, llm_calls
+
+
+async def controller_fast_lane() -> None:
+    c, dev, calls, llm = await make()
+    t = Task(prompt="Hey Zoro, play a trending Telugu song on YouTube", executor="desktop",
+             device_id="desktop-fl", owner="desktop-fl")
+    c.store.create(t)
+    await asyncio.wait_for(c.run_task(t), 20)
+    check(t.state == TaskState.COMPLETED and not llm
+          and calls == [("youtube.search", {"query": "trending Telugu song", "max_results": 3})]
+          and dev.acts and dev.acts[0]["type"] == "open_app"
+          and dev.acts[0]["text"] == "https://www.youtube.com/watch?v=abc123",
+          f"play: one search + open the top video, no model calls ({t.history})")
+    check("Yeshanagula" in t.summary and t.summary.startswith("[OK]"),
+          f"...and says what is playing ({t.summary})")
+
+    c, dev, calls, llm = await make()
+    t = Task(prompt="What is the weather in Hyderabad?", executor="desktop",
+             device_id="desktop-fl", owner="desktop-fl")
+    c.store.create(t)
+    await asyncio.wait_for(c.run_task(t), 20)
+    check(t.state == TaskState.COMPLETED and not dev.acts and not llm
+          and "26.3" in t.summary, "weather: answered from the tool, desktop untouched")
+
+    c, dev, calls, llm = await make(refuse="refused: the user did not allow Zoro to use chrome.exe")
+    t = Task(prompt="open youtube", executor="desktop", device_id="desktop-fl", owner="desktop-fl")
+    c.store.create(t)
+    await asyncio.wait_for(c.run_task(t), 20)
+    check(t.state == TaskState.FAILED and "did not allow" in t.summary,
+          f"permission denied -> an honest failure, no retries ({t.summary})")
+
+    c, dev, calls, llm = await make()
+    planned: list[str] = []
+
+    async def plan(task):
+        planned.append(task.prompt)
+        task.set_state(TaskState.FAILED, "stop here (test)")
+    c._plan_phase = plan
+    t = Task(prompt="open chrome and design a Canva card", executor="desktop",
+             device_id="desktop-fl", owner="desktop-fl")
+    c.store.create(t)
+    await asyncio.wait_for(c.run_task(t), 20)
+    check(planned == ["open chrome and design a Canva card"] and not calls and not dev.acts,
+          "anything else goes to the full agent untouched")
+
+
+async def main() -> None:
+    unit_parse()
+    await controller_fast_lane()
+    print(f"\nFAST LANE PASS  ({PASS} checks)")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -217,9 +217,93 @@ class AgentController:
                     obs.mark_error(sp, task.error or "task failed")
                 self._emit(task)                         # persist the final usage
 
+    async def _fast_lane(self, task: Task) -> bool:
+        """Obvious one-shot commands (weather / play / open a site or app) run directly —
+        no intent, research, plan or model calls. True if handled; False hands the task to
+        the full agent unchanged (no match, no desktop, a tool failed, approval needed)."""
+        from . import fastlane
+        cmd = fastlane.parse(task.prompt)
+        if cmd is None or self.tools is None:
+            return False
+        on_desktop = task.executor == "desktop" or task.device_id.startswith("desktop-")
+        if cmd.needs_device and not on_desktop:
+            return False
+        task.goal, task.skill = task.goal or task.prompt, task.skill or "generic"
+        task.plan = {"weather": ["Get the weather with weather.current"],
+                     "play": ["Find it with youtube.search", "Open the top video"],
+                     "open_url": [f"Open {cmd.arg}"], "open_app": [f"Open {cmd.arg}"]}[cmd.kind]
+        task.log("note", f"fast lane: {cmd.kind} {cmd.arg!r}")
+        audit(task.id, "fast_lane", cmd.kind, arg=cmd.arg)
+        task.set_state(TaskState.RUNNING)
+        self._emit(task)
+
+        async def tool(name: str, args: dict):
+            spec = self.tools.get(name)
+            if spec is None:
+                return None
+            res = await self.tools.call(spec, args, task.id)
+            short = json.dumps(args, default=str)
+            task.tool_results.append({"tool": name, "args": args, "ok": res.ok,
+                                      "text": (res.text or res.error or "")[:1500]})
+            label = f"call {name}({short[:80]}) -> {'ok' if res.ok else 'error'}"
+            task.history.append(label)
+            self.store.publish(task.id, "tool", label, ok=res.ok)
+            audit(task.id, "tool_call", name, args=args, ok=res.ok, error=(res.error or "")[:300])
+            return res
+
+        def finish(text: str) -> bool:
+            task.reported_done = True
+            task.summary = "[OK] " + text
+            task.set_state(TaskState.COMPLETED, "fast lane")
+            self._emit(task)
+            return True
+
+        def hand_over(why: str) -> bool:
+            task.log("note", f"fast lane -> full agent: {why}")
+            task.plan = []
+            task.set_state(TaskState.CREATED)
+            return False
+
+        if cmd.kind == "weather":
+            res = await tool("weather.current", {"location": cmd.arg})
+            return finish(res.text) if res is not None and res.ok else hand_over("weather lookup failed")
+
+        await self._select_executor(task)
+        if task.state in TERMINAL:
+            return True                                  # e.g. no desktop connected
+        device = await self._await_device(task)
+        if device is None:
+            return hand_over("desktop not connected")
+        target, title = cmd.arg, ""
+        if cmd.kind == "play":
+            res = await tool("youtube.search", {"query": cmd.arg, "max_results": 3})
+            if res is None or not res.ok or not res.structured:
+                return hand_over("YouTube search failed")
+            target, title = res.structured[0]["url"], res.structured[0].get("title", "")
+            task.plan_step = 1
+        action = AgentAction(type=ActionType.OPEN_APP, text=target,
+                             thought=f"Fast lane: open {title or target}.")
+        decision = self.policy.evaluate(action, ScreenObservation(app_package="", activity="",
+                                                                  elements=[]))
+        if decision.needs_approval or not decision.allow:
+            return hand_over("this step needs approval")
+        task.log("action", "open_app", thought=action.thought)
+        await self._act(device, action, task, None)
+        if "REFUSED" in (task.history[-1] if task.history else ""):
+            err = task.history[-1].split("REFUSED:", 1)[-1].strip()
+            task.summary = f"I couldn't open it: {err}"
+            task.set_state(TaskState.FAILED, err[:200])
+            self._emit(task)
+            return True
+        if cmd.kind == "play":
+            return finish(f"Playing '{title}' on YouTube ({target}).")
+        return finish(f"Opened {cmd.arg}.")
+
     async def _run_task_inner(self, task: Task) -> None:
         session = None
         try:
+            if await self._fast_lane(task):
+                return
             await self._plan_phase(task)
             if task.state in TERMINAL:
                 return

@@ -25,6 +25,7 @@ os.environ["MCP_CONFIG_PATH"] = "does-not-exist.json"
 os.environ["MEMORY_LEARN"] = "false"
 os.environ["BROWSER_ENABLED"] = "false"
 os.environ["VOICE_PROGRESS_S"] = "0"
+os.environ["RESEARCH_ENABLED"] = "false"   # offline + deterministic (no live web research)
 
 import numpy as np                                        # noqa: E402
 
