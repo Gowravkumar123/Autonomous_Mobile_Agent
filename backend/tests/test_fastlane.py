@@ -231,7 +231,7 @@ async def instant_controls() -> None:
     """Live: 'increase the volume' mid-song became PowerShell approvals and 7 blind taps at
     the taskbar; 'Yeah. Go to YouTube and play a song.' became a three-song quiz."""
     from app.agent.fastlane import parse, side_command
-    cases = {"Yeah. Go to YouTube and play a song.": ("play", "top trending songs this week"),
+    cases = {"Yeah. Go to YouTube and play a song.": ("play", "trending songs India this week"),
              "Can you increase the volume?": ("volume", "up:10"),
              "Meanwhile can you increase the system volume?": ("volume", "up:10"),
              "I meant increase the volume.": ("volume", "up:10"),

@@ -105,6 +105,12 @@ _MEDIA = re.compile(
     re.I)
 _TABS = re.compile(r"^(?:close|clear|shut)\s+(?:all\s+)?(?:the\s+|of\s+the\s+|your\s+)?"
                    r"(?:browser\s+)?tabs(?:\s+in\s+(?:the\s+)?(?:browser|chrome))?$", re.I)
+# Words that describe a kind of song rather than name one ("a trending Telugu song").
+_DESCRIBED = re.compile(
+    r"\b(?:trending|latest|new|top|best|popular|hit|hits|old|classic|sad|happy|romantic|love|"
+    r"party|dance|devotional|relaxing|calm|lofi|lo-fi|telugu|hindi|tamil|kannada|malayalam|"
+    r"bollywood|tollywood|english|punjabi|marathi|bengali|kpop|k-pop|instrumental|workout)\b",
+    re.I)
 # "play a song" names no song: play something popular rather than searching for "song".
 _GENERIC_PLAY = re.compile(r"^(?:a\s+|some\s+|any\s+|me\s+)*(?:song|songs|music|good song|"
                            r"nice song|good music|something)$", re.I)
@@ -229,11 +235,16 @@ def parse(prompt: str) -> Optional[Command]:
     m = _YT_PLAY.match(t) or _PLAY.match(t)
     if m and not _NOT_MEDIA.search(t) and not re.search(r"\band\b", m["q"], re.I):
         if _GENERIC_PLAY.match(m["q"].strip()):
-            return Command("play", "top trending songs this week", needs_device=True)
+            return Command("play", "trending songs India this week", needs_device=True)
         q = re.sub(r"^(?:me\s+|some\s+|a\s+|the\s+)+", "", m["q"].strip(), flags=re.I)
         # "play the song Roshni Roshni" -> "Roshni Roshni" (live: searched "song Roshni …")
         q = re.sub(r"^(?:song|songs|video|track|music)\s+(?:called\s+|named\s+|titled\s+)?",
                    "", q, flags=re.I).strip()
+        # "Roshni Roshni song" -> "Roshni Roshni"; but "trending Telugu song" is a description
+        # and needs the word (stripped it searched "trending Telugu").
+        if not _DESCRIBED.search(q):
+            q = re.sub(r"\s+(?:song|songs|video|track|music)(?:\s+(?:in|on)\s+youtube)?$", "",
+                       q, flags=re.I).strip() or q
         return Command("play", q, needs_device=True) if len(q) >= 2 else None
     m = _OPEN.match(t)
     if m is None:

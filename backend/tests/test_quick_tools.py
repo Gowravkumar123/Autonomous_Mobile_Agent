@@ -74,10 +74,36 @@ async def main() -> None:
     urls = [v["url"] for v in r.structured]
     check(r.ok and urls == ["https://www.youtube.com/watch?v=abc123", "https://youtu.be/xyz"],
           "youtube.search returns only real YouTube watch links (no channels, no other sites)")
-    r = await youtube_search({"query": "trending songs"}, searxng_url="")
+    r = await youtube_search({"query": "trending songs"}, searxng_url="",
+                             transport=searx_transport([]))
     check(r.ok and r.structured[0]["url"] ==
           "https://www.youtube.com/results?search_query=trending+songs",
-          "no search engine -> the YouTube search page (still one click to play)")
+          "no results anywhere -> the YouTube search page (still one click to play)")
+
+    import json as _json
+    page = ("<script>var ytInitialData = " + _json.dumps({"contents": [
+        {"reelShelfRenderer": {"items": [{"reelItemRenderer": {"videoId": "short1"}}]}},
+        {"videoRenderer": {"videoId": "kwjp52YYlwQ", "title": {"runs": [{"text": "Roshni Hi Roshni Hai"}]},
+                           "viewCountText": {"simpleText": "1,96,88,552 views"},
+                           "ownerText": {"runs": [{"text": "Soumya M"}]}}},
+        {"videoRenderer": {"videoId": "JS_VW4MvGMs", "title": {"runs": [{"text": "Roshni Roshni Sara Alam"}]},
+                           "viewCountText": {"simpleText": "1,35,842 views"}}}]})
+        + ";</script>")
+
+    def yt(req: httpx.Request) -> httpx.Response:
+        assert req.url.host == "www.youtube.com" and req.url.params["gl"] == "IN"
+        return httpx.Response(200, text=page)
+    r = await youtube_search({"query": "Roshni Roshni"}, searxng_url="http://searx",
+                             transport=httpx.MockTransport(yt))
+    check([v["url"][-11:] for v in r.structured] == ["kwjp52YYlwQ", "JS_VW4MvGMs"]
+          and r.structured[0]["views"] == 19688552 and "Soumya M" in r.text,
+          "YouTube's own ranking first (India), with views; Shorts skipped (live: SearXNG "
+          "gave small uploads, not the 19.6M-view song)")
+    from app.agent.controller import _best_title
+    check(_best_title("Roshni Roshni song", r.structured)["url"].endswith("kwjp52YYlwQ")
+          and _best_title("Roshni Roshni", r.structured,
+                          {r.structured[0]["url"]})["url"].endswith("JS_VW4MvGMs"),
+          "the popular match wins ('song' isn't a title word); a 'Didn't work' video is skipped")
 
     names = {s.name for s in quick_specs()}
     check(names == {"weather.current", "youtube.search"}

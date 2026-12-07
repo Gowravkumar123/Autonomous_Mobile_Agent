@@ -68,38 +68,43 @@ def _device_catalog(specs: list[dict]) -> str:
 MAX_STEPS = 40
 
 
-def _best_title(query: str, videos: list[dict]) -> dict:
-    """The result whose title matches what was asked, not blindly the first (live: 'Roshni
-    Roshini' played 'Roshni Se' from Asoka). Ties keep YouTube's order."""
+def _best_title(query: str, videos: list[dict], skip: set[str] | None = None) -> dict:
+    """Among the results whose title matches what was asked best, YouTube's highest-ranked
+    one (YouTube puts the popular, official upload first). Live: 'Roshni Roshini' played
+    'Roshni Se' from Asoka (no title check), then — with an exact-phrase bonus — a small
+    'Roshni Roshni Sara Alam' upload over the 19.6M-view 'Roshni Hi Roshni Hai'. Videos
+    the user just said didn't work (`skip`) are passed over."""
     import difflib
+    pool = [v for v in videos if v.get("url") not in (skip or set())] or videos
 
     def words(s: str) -> list[str]:
         return [w for w in re.findall(r"[a-z0-9]+", (s or "").lower()) if len(w) > 1]
-    q = words(query)
+    # Words that describe the upload, not the song ("Roshni Roshni song": a '#song' tag
+    # mustn't beat the real song, whose title doesn't say "song").
+    filler = {"song", "songs", "video", "videos", "music", "official", "full", "lyrics",
+              "lyric", "audio", "hd", "on", "in", "youtube", "the", "of", "track", "new"}
+    q = [w for w in words(query) if w not in filler]
     if not q:
-        return videos[0]
+        return pool[0]
 
-    def score(i_v):
-        i, v = i_v
-        t = words(v.get("title", ""))
-        hits = 0
+    def hit(v) -> float:
+        t, hits = words(v.get("title", "")), 0
         for w in q:                     # each title word matches one query word at most
             j = next((j for j, x in enumerate(t)
                       if difflib.SequenceMatcher(None, w, x).ratio() >= 0.8), None)
             if j is not None:
                 hits += 1
                 t = t[:j] + t[j + 1:]
-        hit = hits / len(q)
-        t = words(v.get("title", ""))
-        # whole phrase in order ("roshni roshni") beats scattered words
-        phrase = " ".join(q) in " ".join(t)
-        return (hit + (0.5 if phrase else 0), -i)
-    return max(enumerate(videos), key=score)[1]
+        return hits / len(q)
+    scores = [hit(v) for v in pool]
+    best = max(scores)
+    return next(v for v, sc in zip(pool, scores) if sc >= best - 1e-9)
 
 
 class AgentController:
     def __init__(self, llm: LLMRouter, policy: PolicyEngine, devices: DeviceRegistry,
                  store: TaskStore, memory: MemoryManager):
+        self._bad_videos: dict[str, dict[str, float]] = {}   # owner -> url -> when
         self.llm = llm
         self.policy = policy
         self.devices = devices
@@ -521,7 +526,9 @@ class AgentController:
             res = await tool("youtube.search", {"query": cmd.arg, "max_results": 5})
             if res is None or not res.ok or not res.structured:
                 return hand_over("YouTube search failed")
-            best = _best_title(cmd.arg, res.structured)
+            bad = self._bad_videos.get(self._owner(task), {})
+            skip = {u for u, ts in bad.items() if time.time() - ts < 1800}
+            best = _best_title(cmd.arg, res.structured, skip)
             target, title = best["url"], best.get("title", "")
             task.plan_step = 1
         action = AgentAction(type=ActionType.OPEN_APP, text=target,
@@ -924,6 +931,14 @@ class AgentController:
         """The user's verdict on a finished task: keep or discard its learned playbook."""
         from . import strategist
         note = await strategist.apply_feedback(task, self.memory, self._owner(task), worked)
+        if not worked:
+            # "Didn't work" on a song: never pick that video again soon (live: the retry
+            # played another wrong upload from the same results).
+            bad = self._bad_videos.setdefault(self._owner(task), {})
+            for url in re.findall(r"https://(?:www\.)?youtube\.com/watch\?v=[\w-]+|"
+                                  r"https://youtu\.be/[\w-]+",
+                                  " ".join(task.history) + " " + (task.summary or "")):
+                bad[url] = time.time()
         task.log("note", f"user feedback: {'worked' if worked else 'did not work'} — {note}")
         # The model said "done" but it was unverified: the user's verdict settles it.
         if task.reported_done and task.state == TaskState.WAITING_FOR_USER:

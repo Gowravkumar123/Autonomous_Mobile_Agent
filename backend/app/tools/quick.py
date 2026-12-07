@@ -11,6 +11,8 @@ a new Zoro browser window.
 """
 from __future__ import annotations
 
+import json
+import re
 import time
 import urllib.parse as up
 
@@ -93,6 +95,62 @@ def _watch_url(u: str) -> bool:
                                     and x.path == "/watch" or host == "youtu.be")
 
 
+YT_RESULTS = "https://www.youtube.com/results"
+_BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+               "Chrome/131.0 Safari/537.36")
+
+
+def _views(text: str) -> int:
+    digits = re.sub(r"[^\d]", "", text or "")
+    return int(digits) if digits else 0
+
+
+def _yt_videos(html: str) -> list[dict]:
+    """Videos from YouTube's own results page, in YouTube's order (it ranks the popular,
+    official upload first). Shorts/channels/playlists are skipped."""
+    m = re.search(r"var ytInitialData = (\{.*?\});</script>", html or "", re.S)
+    if not m:
+        return []
+    try:
+        data = json.loads(m.group(1))
+    except ValueError:
+        return []
+    out: list[dict] = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            v = o.get("videoRenderer")
+            if isinstance(v, dict) and v.get("videoId"):
+                title = "".join(r.get("text", "") for r in (v.get("title") or {}).get("runs", []))
+                out.append({"title": title,
+                            "url": f"https://www.youtube.com/watch?v={v['videoId']}",
+                            "views": _views((v.get("viewCountText") or {}).get("simpleText", "")),
+                            "channel": "".join(r.get("text", "") for r in
+                                               (v.get("ownerText") or {}).get("runs", [])),
+                            "length": (v.get("lengthText") or {}).get("simpleText", "")})
+                return
+            for x in o.values():
+                walk(x)
+        elif isinstance(o, list):
+            for x in o:
+                walk(x)
+    walk(data)
+    return out
+
+
+async def _youtube_page(query: str, transport=None) -> list[dict]:
+    from .builtins import _region
+    gl = (_region()[0].split("-")[-1] or "IN").upper()
+    try:
+        async with httpx.AsyncClient(timeout=12, transport=transport, follow_redirects=True,
+                                     headers={"User-Agent": _BROWSER_UA,
+                                              "Accept-Language": "en-IN,en;q=0.9"}) as c:
+            r = await c.get(YT_RESULTS, params={"search_query": query, "hl": "en", "gl": gl})
+        return _yt_videos(r.text) if r.status_code == 200 else []
+    except httpx.HTTPError:
+        return []
+
+
 async def youtube_search(args: dict, *, searxng_url: str | None = None,
                          transport=None) -> ToolResult:
     t0 = time.monotonic()
@@ -101,8 +159,10 @@ async def youtube_search(args: dict, *, searxng_url: str | None = None,
     if searxng_url is None:
         from ..config import get_settings
         searxng_url = get_settings().searxng_url
-    videos: list[dict] = []
-    if searxng_url:
+    # YouTube's own ranking first (live: SearXNG returned small uploads — a Christian song
+    # and a cover — while the 19.6M-view 'Roshni Hi Roshni Hai' was YouTube's top result).
+    videos: list[dict] = await _youtube_page(query, transport)
+    if not videos and searxng_url:
         async with httpx.AsyncClient(timeout=15, headers={"User-Agent": UA},
                                      transport=transport) as c:
             # SearXNG's YouTube engine via its bang; plain results filtered to watch URLs.
@@ -117,7 +177,9 @@ async def youtube_search(args: dict, *, searxng_url: str | None = None,
                           [{"title": f"YouTube search: {query}", "url": search_page}],
                           elapsed_s=time.monotonic() - t0)
     videos = videos[:n]
-    text = "\n".join(f"{i + 1}. {v['title']} — {v['url']}" for i, v in enumerate(videos))
+    text = "\n".join(f"{i + 1}. {v['title']}"
+                     + (f" ({v['channel']}, {v['views']:,} views)" if v.get("views") else "")
+                     + f" — {v['url']}" for i, v in enumerate(videos))
     return ToolResult(True, text + f"\n(search page: {search_page})", videos,
                       elapsed_s=time.monotonic() - t0)
 
