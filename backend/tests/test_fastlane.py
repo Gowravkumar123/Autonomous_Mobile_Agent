@@ -227,7 +227,72 @@ def canva_first_step() -> None:
           "not a Canva design -> the model plans as usual")
 
 
+async def instant_controls() -> None:
+    """Live: 'increase the volume' mid-song became PowerShell approvals and 7 blind taps at
+    the taskbar; 'Yeah. Go to YouTube and play a song.' became a three-song quiz."""
+    from app.agent.fastlane import parse, side_command
+    cases = {"Yeah. Go to YouTube and play a song.": ("play", "top trending songs this week"),
+             "Can you increase the volume?": ("volume", "up:10"),
+             "Meanwhile can you increase the system volume?": ("volume", "up:10"),
+             "I meant increase the volume.": ("volume", "up:10"),
+             "turn the volume down a bit": ("volume", "down:10"),
+             "increase the volume by 20": ("volume", "up:20"),
+             "set the volume to 60%": ("volume", "set:60"),
+             "mute": ("volume", "mute"), "next song": ("media", "next"),
+             "pause the music": ("media", "play_pause"),
+             "Zoro, can you clear all the tabs?": ("tabs", "close_all")}
+    got = {t: (lambda c: (c.kind, c.arg) if c else None)(parse(t)) for t in cases}
+    check(got == cases, f"volume / media / tabs / 'play a song' parse instantly ({got})")
+    check(side_command("Song play hodgkin. Can you increase the volume?").kind == "volume"
+          and side_command("make it say Happy Birthday") is None,
+          "a control is found inside a longer mid-task sentence")
+
+    c, dev, calls, llm = await make()
+    used: list = []
+
+    async def dev_tools(task):
+        return [{"name": "pc.volume"}, {"name": "pc.media"}, {"name": "pc.tabs"}]
+
+    async def dev_call(task, name, args):
+        used.append((name, args))
+        return {"ok": True, "text": "Volume is now 29%."}
+    c._device_tools, c._call_device_tool = dev_tools, dev_call
+    t = Task(prompt="Can you increase the volume?", executor="desktop",
+             device_id="desktop-fl", owner="desktop-fl")
+    c.store.create(t)
+    await asyncio.wait_for(c.run_task(t), 20)
+    check(t.state == TaskState.COMPLETED and used == [("pc.volume", {"action": "up", "step": 10})]
+          and "29%" in t.summary and not llm and not dev.acts,
+          f"'increase the volume' -> one instant pc.volume call, no code, no clicks ({t.summary})")
+    used.clear()
+    song = Task(prompt="play Roshni Roshni", executor="desktop", device_id="desktop-fl",
+                owner="desktop-fl")
+    song.set_state(TaskState.RUNNING)
+    c.store.create(song)
+    check(c.guide(song.id, "Meanwhile can you increase the system volume?"), "guide accepted")
+    await asyncio.sleep(0.05)
+    check(used == [("pc.volume", {"action": "up", "step": 10})] and not c.take_guidance(song.id),
+          "mid-task: the volume changes at once and the running task's plan is left alone")
+
+    from app.main import _with_correction, app
+    from app.store import TaskStore as _TS
+    saved = getattr(app.state, "store", None)
+    app.state.store = _TS()
+    try:
+        prev = Task(prompt="Go to YouTube and play a song. Roshini", owner="me")
+        prev.summary = "[OK] Playing 'Sajanka x Krodax - Roshini' on YouTube"
+        app.state.store.create(prev)
+        p = _with_correction("I meant it is Roshni, Roshni.", "me")
+        check("corrects my previous request" in p and "Sajanka" in p
+              and _with_correction("play Roshni Roshni", "me") == "play Roshni Roshni"
+              and _with_correction("I meant it is Roshni.", "someone-else").startswith("I meant"),
+              "'I meant …' right after a task corrects THAT task (with what was done)")
+    finally:
+        app.state.store = saved
+
+
 async def main() -> None:
+    await instant_controls()
     canva_first_step()
     await questions()
     unit_parse()

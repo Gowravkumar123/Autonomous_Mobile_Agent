@@ -19,9 +19,12 @@ from typing import Optional
 # Leading address / politeness and trailing filler that don't change the command.
 _LEAD = re.compile(
     r"^(?:(?:hey|hi|hello|ok|okay|yo)\s+)?(?:zoro|zorro|juro|jiro)\b[\s,!.:-]*", re.I)
+# Spoken filler before the command (live: "Yeah. Go to YouTube and play a song.").
+_FILLER = re.compile(r"^(?:(?:yeah|yes|yep|ok|okay|so|um+|uh+|hmm+|alright|right|well|"
+                     r"meanwhile|also|now|and)\b[\s,.!]*)+", re.I)
 _POLITE = re.compile(
     r"^(?:(?:can|could|would|will) you(?: please)?|please|kindly|i want you to|i'd like you to|"
-    r"just|go ahead and)\s+", re.I)
+    r"just|go ahead and|i meant(?: to say)?|i mean|i said|actually)[\s,]+", re.I)
 _TAIL = re.compile(r"(?:[\s,]+(?:please|for me|right now|now|thanks|thank you))+\s*$", re.I)
 
 _WEATHER = re.compile(
@@ -80,6 +83,76 @@ _CANVA_MAKE = re.compile(
     r"presentation|slides|story|thumbnail)\b", re.I)
 
 
+# ---- instant PC controls (also run MID-TASK without disturbing it: see controller.guide)
+_VOL_WORD = r"(?:the\s+)?(?:system\s+|pc\s+|computer\s+|laptop\s+|speaker\s+)?(?:volume|sound)"
+_AMOUNT = r"(?:\s+(?:a\s+(?:bit|little)(?:\s+more)?|a\s+lot|more|further))?"
+_VOL_UPDOWN = re.compile(
+    rf"^(?:(?P<verb>increase|raise|boost|bump up|turn up|crank up|decrease|lower|reduce|turn down)"
+    rf"\s+{_VOL_WORD}|(?:turn|bump|crank)\s+(?:it|{_VOL_WORD}|the music|the song)\s+"
+    rf"(?P<dir>up|down)|{_VOL_WORD}\s+(?P<dir2>up|down))"
+    rf"{_AMOUNT}(?:\s+by\s+(?P<by>\d{{1,3}})\s*(?:%|percent)?)?"
+    rf"(?:\s+to\s+(?P<to>\d{{1,3}})\s*(?:%|percent)?)?$", re.I)
+_VOL_SET = re.compile(rf"^(?:set|change|put|make)\s+{_VOL_WORD}\s+(?:to|at)\s+"
+                      rf"(?P<to>\d{{1,3}})\s*(?:%|percent)?$", re.I)
+_VOL_EASY = re.compile(r"^(?:make it\s+|a bit\s+|little\s+)?(?P<w>louder|quieter|softer)$"
+                       r"|^(?P<w2>max(?:imum)?|full)\s+volume$", re.I)
+_MUTE = re.compile(rf"^(?P<w>mute|unmute)(?:\s+(?:it|{_VOL_WORD}|the (?:pc|computer|music)))?$",
+                   re.I)
+_MEDIA = re.compile(
+    r"^(?:(?P<pause>pause|stop|resume|unpause)\s+(?:the\s+|this\s+)?(?:music|song|video|track|"
+    r"playback|youtube)|(?:play\s+(?:the\s+)?|skip\s+to\s+(?:the\s+)?|go\s+to\s+(?:the\s+)?)?"
+    r"(?P<dir>next|previous|last)\s+(?:song|track|video)|skip\s+(?:this\s+)?(?:song|track|video|it))$",
+    re.I)
+_TABS = re.compile(r"^(?:close|clear|shut)\s+(?:all\s+)?(?:the\s+|of\s+the\s+|your\s+)?"
+                   r"(?:browser\s+)?tabs(?:\s+in\s+(?:the\s+)?(?:browser|chrome))?$", re.I)
+# "play a song" names no song: play something popular rather than searching for "song".
+_GENERIC_PLAY = re.compile(r"^(?:a\s+|some\s+|any\s+|me\s+)*(?:song|songs|music|good song|"
+                           r"nice song|good music|something)$", re.I)
+SIDE_KINDS = {"volume", "media", "tabs"}
+
+
+def _control(t: str) -> Optional["Command"]:
+    m = _VOL_SET.match(t)
+    if m:
+        return Command("volume", f"set:{min(100, int(m['to']))}", needs_device=True)
+    m = _VOL_UPDOWN.match(t)
+    if m:
+        if m["to"]:
+            return Command("volume", f"set:{min(100, int(m['to']))}", needs_device=True)
+        verb = (m["verb"] or m["dir"] or m["dir2"] or "").lower()
+        up = verb in ("up", "increase", "raise", "boost", "bump up", "turn up", "crank up")
+        step = int(m["by"]) if m["by"] else (20 if re.search(r"a lot", t, re.I) else 10)
+        return Command("volume", f"{'up' if up else 'down'}:{min(step, 50)}", needs_device=True)
+    m = _VOL_EASY.match(t)
+    if m:
+        if m["w2"]:
+            return Command("volume", "set:100", needs_device=True)
+        return Command("volume", "up:10" if m["w"].lower() == "louder" else "down:10",
+                       needs_device=True)
+    m = _MUTE.match(t)
+    if m:
+        return Command("volume", m["w"].lower(), needs_device=True)
+    m = _MEDIA.match(t)
+    if m:
+        if m["pause"]:
+            return Command("media", "play_pause", needs_device=True)
+        return Command("media", "previous" if (m["dir"] or "").lower() in ("previous", "last")
+                       else "next", needs_device=True)
+    if _TABS.match(t):
+        return Command("tabs", "close_all", needs_device=True)
+    return None
+
+
+def side_command(text: str) -> Optional["Command"]:
+    """An instant control inside what the user said mid-task ("Song play hodgkin. Can you
+    increase the volume?") - checked sentence by sentence."""
+    for part in re.split(r"(?<=[.!?])\s+", text or ""):
+        c = parse(part)
+        if c is not None and c.kind in SIDE_KINDS:
+            return c
+    return None
+
+
 @dataclass
 class Command:
     kind: str            # weather | play | open_url | open_app | ask
@@ -89,7 +162,9 @@ class Command:
 
 def normalize(prompt: str) -> str:
     t = (prompt or "").strip().strip("\"'")
-    t = _LEAD.sub("", t)
+    for _ in range(2):
+        t = _FILLER.sub("", t).strip()
+        t = _LEAD.sub("", t)
     for _ in range(2):
         t = _POLITE.sub("", t).strip()
     t = re.sub(r"[?.!]+$", "", t).strip()
@@ -101,6 +176,9 @@ def parse(prompt: str) -> Optional[Command]:
     t = normalize(prompt)
     if not t or len(t) > 300 or re.search(r"\b(and then|then|after that|and also)\b", t, re.I):
         return None
+    c = _control(t)
+    if c is not None:
+        return c
     m = _WEATHER.match(t)
     if m:
         return Command("weather", m["place"].strip(" .'-"), needs_device=False)
@@ -111,6 +189,8 @@ def parse(prompt: str) -> Optional[Command]:
         return Command("canva_design", brief, needs_device=True)
     m = _YT_PLAY.match(t) or _PLAY.match(t)
     if m and not _NOT_MEDIA.search(t) and not re.search(r"\band\b", m["q"], re.I):
+        if _GENERIC_PLAY.match(m["q"].strip()):
+            return Command("play", "top trending songs this week", needs_device=True)
         q = re.sub(r"^(?:me\s+|some\s+|a\s+|the\s+)+", "", m["q"].strip(), flags=re.I)
         return Command("play", q, needs_device=True) if len(q) >= 2 else None
     m = _OPEN.match(t)

@@ -84,17 +84,30 @@ def default_apps(chrome_profile: str = "") -> dict[str, str]:
     return apps
 
 
+TABS_SPEC = {
+    "name": "pc.tabs",
+    "description": "Close all the tabs in Zoro's own browser (instantly, no approval). Use for "
+                   "'close/clear all the tabs'. The user's own Chrome is never touched.",
+    "input_schema": {"type": "object", "properties": {
+        "action": {"type": "string", "enum": ["close_all"]}},
+        "required": ["action"], "additionalProperties": False},
+    "read_only": False,
+}
+
+
 class LocalTools:
     """Tools that run on this PC: the Canva connector (its sign-in stays here) and pc.run
     (approved PowerShell/Python, run in the Zoro workspace)."""
 
-    def __init__(self, canva, workspace: Path | None = None):
+    def __init__(self, canva, workspace: Path | None = None, desktop=None):
         self.canva = canva
         self.workspace = workspace or (HOME / "workspace")
+        self.desktop = desktop            # () -> WindowsDesktop (Zoro's browser lives there)
 
     async def list(self) -> list[dict]:
+        from .pccontrol import MEDIA_SPEC, VOLUME_SPEC
         from .pcrun import SPEC
-        specs = [SPEC]
+        specs = [SPEC, VOLUME_SPEC, MEDIA_SPEC, TABS_SPEC]
         try:
             specs += await self.canva.tools()
         except Exception as e:                       # noqa: BLE001 — never break the link
@@ -104,6 +117,20 @@ class LocalTools:
     async def call(self, name: str, args: dict) -> dict:
         if name.startswith("canva."):
             return await self.canva.call(name, args)
+        if name in ("pc.volume", "pc.media"):
+            from . import pccontrol
+            loop = asyncio.get_running_loop()
+            if name == "pc.media":
+                return await loop.run_in_executor(None, pccontrol.media, str(args.get("action")))
+            return await loop.run_in_executor(None, lambda: pccontrol.volume(
+                str(args.get("action")), args.get("level"), args.get("step")))
+        if name == "pc.tabs":
+            d = self.desktop() if self.desktop else None
+            if d is None or d.web is None:
+                return {"ok": False, "error": "Zoro's browser isn't running"}
+            n = await d.run(d.web.close_tabs)
+            d.web_active = False
+            return {"ok": True, "text": f"Closed {n} tab(s) in Zoro's browser."}
         if name == "pc.run":
             from . import pcrun
             return await asyncio.get_running_loop().run_in_executor(
@@ -172,7 +199,8 @@ class Engine:
         self.clients: set = set()
         from .canva import CanvaConnector
         self.canva = CanvaConnector(self.home)
-        self.local_tools = LocalTools(self.canva, self.home / "workspace")
+        self.local_tools = LocalTools(self.canva, self.home / "workspace",
+                                      desktop=lambda: self.desktop)
         self.voice = None                  # VoiceRelay while a voice conversation streams
         self._voice_ws = None              # the window that owns that stream
         self.task_id = ""

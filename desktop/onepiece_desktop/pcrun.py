@@ -83,6 +83,9 @@ def run(language: str, code: str, workspace: Path, timeout_s: int = 60) -> dict:
     err = (p.stderr or "")[-2000:]
     text = (f"exit code {p.returncode} ({time.monotonic() - t0:.1f}s)\n" + out +
             (f"\n[stderr]\n{err}" if err.strip() else ""))
-    return {"ok": p.returncode == 0, "text": text.strip(),
-            "error": "" if p.returncode == 0 else (err.strip()[:500] or f"exit code {p.returncode}"),
+    # PowerShell reports errors on stderr but still exits 0 (live: a volume script that
+    # failed came back "ok" and Zoro believed it).
+    ok = p.returncode == 0 and not (language == "powershell" and err.strip())
+    return {"ok": ok, "text": text.strip(),
+            "error": "" if ok else (err.strip()[:500] or f"exit code {p.returncode}"),
             "structured": {"exit_code": p.returncode}}

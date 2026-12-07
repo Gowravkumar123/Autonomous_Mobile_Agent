@@ -183,7 +183,8 @@ class ApprovalRequest(BaseModel):
     reason: str = ""
     risk_level: int = 0     # 4 = payment/auth: never approvable by voice alone
     code: str = ""          # code Zoro wants to run on the user's PC (shown verbatim)
-    voice_ok: bool = True   # False: only a tap in the app can approve (e.g. running code)
+    voice_ok: bool = True   # False: no plain spoken yes (code: only the VERIFIED voice)
+    purpose: str = ""       # what the code is for, in plain words (read out by voice)
 
 
 class ApprovalResponse(BaseModel):

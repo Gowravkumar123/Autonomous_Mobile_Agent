@@ -189,6 +189,14 @@ class AgentController:
         text = (text or "").strip()[:400]
         if not task or task.state in TERMINAL or not text:
             return False
+        from . import fastlane
+        side = fastlane.side_command(text)
+        if side is not None:
+            # "increase the volume" while a song task runs: do it NOW, aside, and leave the
+            # task alone (live: it became the task's new plan - PowerShell approvals, then
+            # blind taps at the taskbar - and the song task derailed).
+            asyncio.create_task(self._side_command(task, side, text))
+            return True
         self._guidance.setdefault(task_id, []).append(text)
         task.facts["user_guidance"] = text
         task.log("note", f"you said mid-task: {text}")
@@ -322,6 +330,34 @@ class AgentController:
                 txns[str(tid)] = str(args.get("design_id") or "")
         return res
 
+    @staticmethod
+    def _control_call(cmd) -> tuple[str, dict]:
+        """fastlane volume/media/tabs command -> (desktop tool, args)."""
+        if cmd.kind == "volume":
+            act, _, n = cmd.arg.partition(":")
+            if act == "set":
+                return "pc.volume", {"action": "set", "level": int(n)}
+            return "pc.volume", ({"action": act, "step": int(n)} if n else {"action": act})
+        if cmd.kind == "media":
+            return "pc.media", {"action": cmd.arg}
+        return "pc.tabs", {"action": "close_all"}
+
+    async def _side_command(self, task: Task, cmd, text: str) -> None:
+        name, args = self._control_call(cmd)
+        if name not in {x["name"] for x in await self._device_tools(task)}:
+            # An older desktop without the instant tools: hand it to the task as before.
+            self._guidance.setdefault(task.id, []).append(text)
+            task.facts["user_guidance"] = text
+            self.store.publish(task.id, "note", f"got it: {text}")
+            return
+        res = await self._call_device_tool(task, name, args)
+        ok = bool(res.get("ok"))
+        label = f"call {name}({json.dumps(args)[:80]}) -> {'ok' if ok else 'error'}"
+        task.log("note", f"you said mid-task: {text} -> {label}")
+        audit(task.id, "side_command", name, args=args, ok=ok)
+        self.store.publish(task.id, "tool", label, ok=ok)
+        self.store.publish(task.id, "note", str(res.get("text") or res.get("error") or "")[:200])
+
     async def _fast_lane(self, task: Task) -> bool:
         """Obvious one-shot commands (weather / play / open a site or app) run directly —
         no intent, research, plan or model calls. True if handled; False hands the task to
@@ -338,6 +374,8 @@ class AgentController:
                      "play": ["Find it with youtube.search", "Open the top video"],
                      "open_url": [f"Open {cmd.arg}"], "open_app": [f"Open {cmd.arg}"],
                      "ask": ["Search with web.search", "Answer from the results"],
+                     "volume": ["Set the volume (pc.volume)"], "media": ["Media key (pc.media)"],
+                     "tabs": ["Close Zoro's tabs (pc.tabs)"],
                      "canva_design": ["Make it with Canva (canva.make-design)",
                                       "Open the new design"]}[cmd.kind]
         task.log("note", f"fast lane: {cmd.kind} {cmd.arg!r}")
@@ -402,6 +440,21 @@ class AgentController:
         device = await self._await_device(task)
         if device is None:
             return hand_over("desktop not connected")
+        if cmd.kind in fastlane.SIDE_KINDS:
+            name, args = self._control_call(cmd)
+            if name not in {x["name"] for x in await self._device_tools(task)}:
+                return hand_over(f"this desktop has no {name}")
+            res = await self._call_device_tool(task, name, args)
+            ok = bool(res.get("ok"))
+            label = f"call {name}({json.dumps(args)[:80]}) -> {'ok' if ok else 'error'}"
+            task.history.append(label)
+            task.tool_results.append({"tool": name, "args": args, "ok": ok,
+                                      "text": str(res.get("text") or res.get("error"))[:500]})
+            self.store.publish(task.id, "tool", label, ok=ok)
+            audit(task.id, "tool_call", name, args=args, ok=ok)
+            if not ok:
+                return hand_over(f"{name} failed: {str(res.get('error'))[:120]}")
+            return finish(str(res.get("text") or "Done."))
         target, title = cmd.arg, ""
         if cmd.kind == "canva_design":
             if "canva.make-design" not in {x["name"] for x in await self._device_tools(task)}:
@@ -1185,10 +1238,13 @@ class AgentController:
             # Show the EXACT code; only a tap in the app approves it (never a spoken yes).
             code = str((action.args or {}).get("code") or "")[:6000]
             title, voice_ok = "Run this code on your PC?", False
+        import re as _re
+        purpose = _re.split(r"(?<=[.!?])\s", (action.thought or "").strip(), maxsplit=1)[0][:180]
         return ApprovalRequest(
             task_id=task.id, step_id=task.step_id, title=title,
             summary=f"{task.goal}", amount=amount, reason=decision.reason,
             risk_level=decision.risk_level, code=code, voice_ok=voice_ok,
+            purpose=purpose if code else "",
         ).model_dump(mode="json")
 
     def _action_label(self, action: AgentAction, screen: ScreenObservation | None = None) -> str:

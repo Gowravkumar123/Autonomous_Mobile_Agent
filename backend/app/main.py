@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from contextlib import asynccontextmanager
 
@@ -435,9 +436,32 @@ async def create_task(body: CreateTask, p: Principal = Depends(principal)):
     return {"task_id": task.id, "state": task.state.value}
 
 
+_CORRECTION = re.compile(
+    r"^\W*(?:no\b[\s,.!]*)?(?:i meant|i mean|i said|not that|that'?s (?:not|wrong)|wrong "
+    r"(?:one|song|video|thing|place|person)|not this|it'?s not)\b", re.I)
+
+
+def _with_correction(prompt: str, owner: str) -> str:
+    """'I meant it is Roshni, Roshni' right after a task finished corrects THAT task. Live it
+    started a blank new task that asked 'What would you like to do with Roshni?'."""
+    if not _CORRECTION.match(prompt or ""):
+        return prompt
+    now = time.time()
+    recent = [t for t in app.state.store.all()
+              if t.owner == owner and now - t.updated_at < 300]
+    if not recent:
+        return prompt
+    prev = max(recent, key=lambda t: t.created_at)
+    did = re.sub(r"^\[(OK|PAUSED|UNVERIFIED)\]\s*", "", prev.summary or "")[:300]
+    return (f"{prompt}\n(This corrects my previous request: \"{prev.prompt[:300]}\""
+            + (f" — you did: {did}" if did else "") +
+            ". Redo that request the way I meant it now; don't ask me again what I want.)")
+
+
 def _start_task(prompt: str, *, owner: str, device_id: str = "", executor: str = "",
                 start_url: str = "") -> Task:
     """The one way tasks start — REST and voice alike."""
+    prompt = _with_correction(prompt, owner)
     task = Task(prompt=prompt, device_id=device_id, owner=owner, executor=executor,
                 start_url=start_url)
     app.state.store.create(task)

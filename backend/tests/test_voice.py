@@ -762,14 +762,14 @@ async def desktop_voice_control() -> None:
           "spoken progress is plain words ('clicking Search', not 'tap #16')")
     s.task_id = "typed"
 
-    # Running code on the PC: only a tap in the app approves it — never a spoken yes.
+    # Running code on the PC: a spoken yes counts only in the user's VERIFIED voice.
     line = s._narrate({"task_id": "typed", "kind": "approval", "detail": "Run PowerShell",
                        "data": {"approval": {"approval_id": "ap1", "risk_level": 3,
                                              "voice_ok": False, "code": "Get-Date"}}})
     _r, intent = await s._route("Yes.", 0.9, "voice", 600)
-    check("code on your PC" in line and intent == "approval_needs_app"
+    check("script on your PC" in line and intent == "approval_needs_app"
           and ("typed", "decide_approval") not in ops,
-          "a spoken 'yes' can't approve running code (app only)")
+          "an unverified spoken 'yes' can't approve running code")
     s.pending = type(s.pending)()
 
     reply, intent = await s._route("stop", 0.9, "voice", 500)

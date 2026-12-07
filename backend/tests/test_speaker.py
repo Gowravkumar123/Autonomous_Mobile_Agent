@@ -20,6 +20,7 @@ os.environ.setdefault("RESEARCH_ENABLED", "false")
 
 from app.agent.state import TaskState                      # noqa: E402
 from app.voice.session import Backend, VoiceSession        # noqa: E402
+from app.voice.session import Pending as vs_Pending       # noqa: E402
 
 PASS = 0
 
@@ -206,6 +207,59 @@ async def over_music_and_stop() -> None:
           f"'stop this task and open YouTube instead' -> cancel, then start it ({intent} {reply} {created[-1:]})")
 
 
+async def voice_approvals() -> None:
+    """The user approves code by voice — but only in their VERIFIED voice; payments stay
+    app-only. Controls said during a question don't answer it."""
+    ops = []
+
+    async def lookup(tid):
+        return _Task()
+
+    async def ctl(tid, op, **a):
+        ops.append((op, a))
+        return (True, "") if op == "decide_approval" else True
+
+    async def nothing(*a, **k):
+        return None
+    q: asyncio.Queue = asyncio.Queue()
+    b = Backend(create_task=nothing, lookup=lookup, ctl=ctl, subscribe=lambda: q,
+                unsubscribe=lambda _q: None, stt=nothing, tts=nothing)
+    s = VoiceSession("desk-me4", "desktop-me", b)
+    s.task_id = "t1"
+    await s.handle_json({"type": "engaged", "on": True})
+    said = s._narrate({"kind": "approval", "data": {"approval": {
+        "approval_id": "a1", "risk_level": 3, "voice_ok": False,
+        "purpose": "Increase the system volume by 10 percent."}}})
+    check("increase the system volume" in said and "Say yes" in said,
+          f"Zoro says what the code is for and asks for a spoken yes ({said})")
+    s._verified = False
+    reply, intent = await s._route("Yes.", 0.8, "voice", 600)
+    check(intent == "approval_needs_app" and not ops,
+          "a yes that didn't pass the voiceprint can't run code")
+    s._verified = True
+    reply, intent = await s._route("Yes, run it.", 0.8, "voice", 900)
+    check(intent == "approve" and ops[-1][0] == "decide_approval" and ops[-1][1]["approved"]
+          and "voiceprint verified" in ops[-1][1]["note"],
+          "the user's own verified 'yes' approves the code (audited as such)")
+    s._narrate({"kind": "approval", "data": {"approval": {"approval_id": "a2", "risk_level": 4}}})
+    reply, intent = await s._route("Yes.", 0.9, "voice", 600)
+    check(intent == "approval_needs_app", "payments / sign-ins still need the app")
+    ops.clear()
+    s._narrate({"kind": "approval", "data": {"approval": {"approval_id": "a3", "risk_level": 3,
+                                                          "voice_ok": False}}})
+    reply, intent = await s._route("Zoro, can you clear all the tabs?", 0.8, "voice", 2000)
+    check(intent == "guide" and ops[-1][0] == "guide" and s.pending.kind == "approval",
+          "something else said during an approval is passed on, the approval stays open")
+    s.pending = vs_Pending("ask", task_id="t1")
+    ops.clear()
+    reply, intent = await s._route("Song play hodgkin. Can you increase the volume?", 0.7,
+                                   "voice", 3000)
+    check(intent == "side_command" and ops[-1][0] == "guide" and s.pending.kind == "ask",
+          "'increase the volume' during a question runs aside; the question stays open")
+    reply, intent = await s._route("Roshini. Roshini.", 0.41, "voice", 1500)
+    check(intent == "answer", "a verified voice's answer isn't rejected for low STT confidence")
+
+
 def model_separation() -> None:
     if sys.platform != "win32":
         print("SKIP speaker model check (needs Windows voices)")
@@ -266,6 +320,7 @@ async def main() -> None:
     await session_rules()
     await quiet_rules()
     await over_music_and_stop()
+    await voice_approvals()
     model_separation()
     print(f"\nSPEAKER PASS  ({PASS} checks)")
 

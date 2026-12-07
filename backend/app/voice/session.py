@@ -124,6 +124,7 @@ class Pending:
     approval_id: str = ""
     risk: int = 0
     text: str = ""                       # confirm_task: what we'd start
+    code: bool = False                   # running code: only the VERIFIED voice may approve
 
 
 _FILLER = {"a", "an", "the", "ok", "okay", "yes", "yeah", "no", "hmm", "uh", "um", "ah",
@@ -516,11 +517,16 @@ class VoiceSession:
             if YES.match(text):
                 if p.risk >= 4:
                     # Blueprint 7: a spoken yes is never enough for payments/auth.
-                    return ("I can't take a spoken yes for that (payments, sign-ins and "
-                            "running code). Please confirm it in the app.", "approval_needs_app")
+                    return ("I can't take a spoken yes for payments or sign-ins. Please "
+                            "confirm it in the app.", "approval_needs_app")
+                if p.code and not (self._verified or source != "voice"):
+                    # Code on the PC: only the user's own (voiceprint-checked) yes.
+                    return ("I can only run code on a yes in your own voice — teach me your "
+                            "voice in Settings, or tap Run it in the app.", "approval_needs_app")
                 ok, res = await self.b.ctl(self.task_id, "decide_approval",
                                            approval_id=p.approval_id, approved=True,
-                                           note="spoken approval",
+                                           note="spoken approval" + (" (voiceprint verified)"
+                                                                     if self._verified else ""),
                                            approver=f"voice:{self.owner}")
                 self.pending = Pending()
                 return (("Okay, going ahead." if ok else f"I couldn't apply that: {res}."),
@@ -532,6 +538,11 @@ class VoiceSession:
                                            approver=f"voice:{self.owner}")
                 self.pending = Pending()
                 return ("Okay, I won't do that.", "reject")
+            if _has_content(text) and len(text.split()) >= 3 and (explicit or self._verified):
+                # Something else said meanwhile ("Zoro, can you clear all the tabs?"): pass it
+                # on instead of insisting on yes/no (live).
+                if await self.b.ctl(self.task_id, "guide", text=text):
+                    return ("Got it. The step before still needs your yes or no.", "guide")
             return ("Please say yes to approve or no to cancel"
                     + (" — or confirm in the app." if p.risk >= 4 else "."), "approval_unclear")
 
@@ -551,8 +562,16 @@ class VoiceSession:
                 self._explicit_until = time.monotonic() + self.cfg.attention_after_reply_s + 6
                 return ("Okay, stopped. What should I do now?", "cancel")
             return ("Okay, stopping.", "cancel")
+        if active and p.kind == "ask" and _side(text):
+            # "Can you increase the volume?" while Zoro waits for an answer: do it, keep
+            # the question open (live: it was taken as the answer and derailed the task).
+            await self.b.ctl(self.task_id, "guide", text=text)
+            return ("Okay.", "side_command")
         if active and p.kind == "ask":
-            if source == "voice" and conf < self.cfg.answer_confidence:
+            # A verified voice needs less STT confidence (live: "Roshini. Roshini." at
+            # ~0.4 got "Sorry, I didn't catch your answer" three times).
+            need = self.cfg.min_confidence if self._verified else self.cfg.answer_confidence
+            if source == "voice" and conf < need:
                 return ("Sorry, I didn't catch your answer. Could you say it again?", "unclear")
             # The question event can reach us a moment before the task starts waiting.
             for _ in range(20):
@@ -570,7 +589,10 @@ class VoiceSession:
             return ("Resuming.", "resume")
         if STATUS.search(text):
             return (self._status_line(task), "status")
-        if STOP.match(text) or PAUSE.match(text) or RESUME.match(text):
+        if PAUSE.match(text) or RESUME.match(text):
+            # Nothing running: "pause" / "resume" means the music.
+            return await self._start("pause the music")
+        if STOP.match(text):
             return ("Nothing is running right now.", "idle_control")
         if active:
             # Something said TO Zoro while it works is an instruction for the running task
@@ -634,13 +656,15 @@ class VoiceSession:
             return " ".join(q for q in qs if q)
         if kind == "approval":
             ap = data.get("approval") or {}
-            app_only = ap.get("voice_ok") is False
-            # Running code on the PC: only a tap in the app (risk 4 here = no spoken yes).
+            is_code = ap.get("voice_ok") is False
             self.pending = Pending("approval", self.task_id, ap.get("approval_id", ""),
-                                   4 if app_only else int(ap.get("risk_level") or 0))
-            if app_only:
-                return ("I'd like to run some code on your PC. Please check it and approve it "
-                        "in the app — I can't take a spoken yes for that.")
+                                   int(ap.get("risk_level") or 0), code=is_code)
+            if is_code:
+                # Running code: a spoken yes counts only in the user's verified voice.
+                why = _short(str(ap.get("purpose") or ""), 160)
+                return (f"I'd like to run a short script on your PC"
+                        + (f" — {why[0].lower() + why[1:]}" if why else "") +
+                        ". The code is in the app. Say yes to run it, or no.")
             amount = f" for {ap['amount']:g}" if ap.get("amount") else ""
             if self.pending.risk >= 4:
                 return (f"I've reached a payment or sign-in step{amount}. Please confirm it "
@@ -762,6 +786,11 @@ def _chunks(text: str, limit: int = 180) -> list[str]:
         if sent:
             out.append(sent)
     return out or [text]
+
+
+def _side(text: str) -> bool:
+    from ..agent.fastlane import side_command
+    return side_command(text) is not None
 
 
 def _sounds_like_name(word: str) -> bool:

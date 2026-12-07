@@ -364,6 +364,18 @@ class ZoroBrowser:
         self._keep_away()                          # a click may have opened a popup window
         return {"ok": True}
 
+    def close_tabs(self) -> int:
+        """Close every tab in Zoro's browser (leaves one empty tab, so the window stays)."""
+        if not self.alive:
+            return 0
+        pages = [p for p in self._ctx.pages if not p.is_closed()]
+        keep = pages[0]
+        for p in pages[1:]:
+            _safe(p.close)
+        _safe(lambda: keep.goto("about:blank"))
+        self.page = keep
+        return len(pages)
+
     def title(self) -> str:
         try:
             return self._current().title()[:120]
