@@ -301,6 +301,15 @@ async def instant_controls() -> None:
     check(all(chat_question(x) for x in chats) and not any(chat_question(x) for x in not_chat)
           and parse("Do you know Telugu?").kind == "chat",
           "questions ABOUT Zoro get a direct answer; requests and world questions don't")
+    p1, p2 = parse("Play. Roshani. Roshani."), parse("Song play hodgkin. Can you increase the volume?")
+    check(p1.kind == "play" and p1.arg == "Roshani Roshani" and p2.kind == "volume"
+          and parse("open google.com").arg == "https://google.com",
+          "speech-to-text full stops don't hide the command (live: a menu question)")
+    from app.agent.intent import _menu_question
+    check(_menu_question("What would you like to do?", ["Check weather", "Search the web",
+                                                        "Search YouTube", "Other"])
+          and not _menu_question("Who should I send it to?", ["Mom", "Roshan"]),
+          "a generic 'what would you like to do?' feature menu is never asked")
     check(parse("Can you play the song Roshni Roshini?").arg == "Roshni Roshini",
           "'play the song X' searches for X (live: 'song Roshni Roshini')")
     from app.agent.controller import _best_title

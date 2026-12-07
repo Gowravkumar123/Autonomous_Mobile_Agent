@@ -195,11 +195,20 @@ def normalize(prompt: str) -> str:
     for _ in range(2):
         t = _POLITE.sub("", t).strip()
     t = re.sub(r"[?.!]+$", "", t).strip()
+    # Speech-to-text punctuates pauses: "Play. Roshani. Roshani." is "play Roshani Roshani"
+    # (live: the full stop hid the command and Zoro asked a menu question). Dots INSIDE a
+    # word (google.com) are kept.
+    if len(t) <= 80 and not re.search(r"\b(?:and|then|also)\b", t, re.I):
+        t = re.sub(r"\s*[.!?;,]+\s+", " ", t)
     t = _TAIL.sub("", t).strip()
     return re.sub(r"\s+", " ", t)
 
 
 def parse(prompt: str) -> Optional[Command]:
+    if re.search(r"[.!?]\s+\S", (prompt or "").strip()):
+        c = side_command(prompt)         # "Song play hodgkin. Can you increase the volume?"
+        if c is not None:
+            return c
     t = normalize(prompt)
     if not t or len(t) > 300 or re.search(r"\b(and then|then|after that|and also)\b", t, re.I):
         return None

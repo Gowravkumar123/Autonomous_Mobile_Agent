@@ -40,6 +40,19 @@ def normalize_facts(facts: dict) -> dict:
     return out
 
 
+_GENERIC_Q = re.compile(r"^\W*(?:what (?:would|do) you (?:like|want)(?: me)? to do|what do you "
+                        r"want|how (?:can|may|should) i help|what should i do|what is your "
+                        r"request|what can i do for you|what do you mean)\b", re.I)
+_MENU_CHOICES = re.compile(r"\b(?:check (?:the )?weather|search the web|web search|search "
+                           r"youtube|open an app|something else)\b", re.I)
+
+
+def _menu_question(q: str, choices: list) -> bool:
+    if _GENERIC_Q.match(q or ""):
+        return True
+    return sum(bool(_MENU_CHOICES.search(str(c))) for c in choices or []) >= 2
+
+
 def _with_context(task: Task) -> str:
     return task.prompt + (f"\n{task.context}" if task.context else "")
 
@@ -88,6 +101,11 @@ async def analyze_intent(task: Task, llm: LLMRouter,
         if q:
             questions.append(q)
             choices.append(ch)
+    # A generic "What would you like to do? Weather / web / YouTube" menu means the model
+    # didn't understand the request — asking it is not what a real assistant does (live:
+    # "Play. Roshani. Roshani." got that menu). Act on the most likely meaning instead.
+    keep = [(q, ch) for q, ch in zip(questions, choices) if not _menu_question(q, ch)]
+    questions, choices = [q for q, _ in keep], [ch for _, ch in keep]
     task.clarifications = questions
     task.clarification_choices = choices
 
