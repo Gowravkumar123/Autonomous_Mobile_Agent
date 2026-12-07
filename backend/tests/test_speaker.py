@@ -187,7 +187,7 @@ async def over_music_and_stop() -> None:
     finally:
         worker.cancel()
         vs.pcm_to_wav = real
-    check(stt_heard[0] == b"MINE" and s.turns[0]["intent"] == "guide"
+    check(stt_heard[0] == b"MINE" and s.turns[0]["intent"] == "side_command"
           and s.turns[0]["speaker_similarity"] == 0.71,
           "a command spoken over music: only the user's part is transcribed and obeyed")
     shown = [m["text"] for m in sent if m.get("type") == "transcript"]

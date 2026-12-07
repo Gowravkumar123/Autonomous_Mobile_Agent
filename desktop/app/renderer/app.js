@@ -136,6 +136,7 @@
         else setStatus(ev.connected ? 'ok' : 'warn', ev.connected ? 'Connected' : 'Connecting to server…');
         return;
       case 'task': return onTask(ev);
+      case 'reply': return onReply(ev);
       case 'step': return onStep(ev);
       case 'screen': return onScreen(ev);
       case 'permission_request': return onPermission(ev);
@@ -202,10 +203,24 @@
       taskId = ev.task_id;
       if (!current || current.taskId !== ev.task_id) newAgentMessage(ev.prompt);
       current.taskId = ev.task_id;
+      if (ev.understood) addStep('Understood', ev.understood);
       addStep('Started', 'working on it');
     }
     taskState = ev.state || taskState;
     syncButtons();
+  }
+
+  // The conversational brain's answer to something typed (chat, a correction, an answer…).
+  function onReply(ev) {
+    if (!ev.new_task && !ev.mid_task) newAgentMessage(ev.you);
+    if (ev.text) zoroLine(ev.text);
+    else if (/^ignored/.test(ev.intent || '') && !ev.new_task)
+      zoroLine("I didn't take that as a request — tell me what you'd like me to do.");
+  }
+  function zoroLine(text) {
+    if (!current) newAgentMessage('');
+    current.root.appendChild(el('div', 'voice-line zoro', 'Zoro: ' + text));
+    scrollDown();
   }
 
   function addStep(head, text) {

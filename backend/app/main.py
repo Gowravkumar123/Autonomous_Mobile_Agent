@@ -728,7 +728,8 @@ def _voice_backend(owner: str, device_id: str):
                    unsubscribe=app.state.store.unsubscribe,
                    stt=stt, tts=tts_cached,
                    record_turn=lambda t: app.state.voice.record_turn(t),
-                   verify=verify, verify_threshold=s.voiceprint_threshold)
+                   verify=verify, verify_threshold=s.voiceprint_threshold,
+                   think=app.state.llm.complete_json_fast if s.brain_enabled else None)
 
 
 _VP = None
@@ -858,8 +859,9 @@ async def voice_turn(session_id: str, body: VoiceTurn, p: Principal = Depends(pr
     if sess is None:
         raise HTTPException(404, "session not found")
     reply = await sess.submit_text(body.text[:2000])
+    last = sess.turns[-1] if sess.turns else {}
     return {"session_id": session_id, "reply": reply, "task_id": sess.task_id,
-            "pending": sess.pending.kind}
+            "pending": sess.pending.kind, "intent": last.get("intent", "")}
 
 
 class WebRtcOffer(BaseModel):

@@ -460,29 +460,86 @@ class Engine:
         if tid and tid != self.task_id and (not self.task_id or self.task_state in TERMINAL):
             await self.adopt_task(tid)
 
-    async def adopt_task(self, task_id: str) -> None:
+    async def converse(self, text: str, mid_task: bool = False) -> None:
+        """Typed input goes into the SAME conversation as speech (the server's session for
+        this PC): its brain decides — chat, start, correct, answer, replace … — with the
+        conversation so far. An older server without it: start a task as before."""
+        if not text:
+            return
+        if not self.paired:
+            raise RuntimeError("not paired with a server yet")
+        from .voice_relay import session_id
+        reason = ""
+        if not mid_task:
+            # A new message from the user is a fresh start — reset BEFORE the server can
+            # start a task (it acts at once; resetting after would wipe a Deny the user
+            # gave meanwhile). Same as start_task.
+            reason = self.safety.engaged or (self.safety.check_kill()
+                                             if self.safety.stop_file.exists() else "")
+            if reason:
+                self.safety.reset_kill()
+                self.safety.log({"event": "kill_switch_reset", "reason": "new message"})
+                await self.emit(self.hello())
+            self.perms.new_task()
+            self._denied.clear()
+            self._sync_allowed()
+            if self.desktop is not None:
+                self.desktop.target_hwnd = 0
+                self.desktop.web_active = False
+        try:
+            r = await self._api("POST", f"/v1/voice/{session_id(self.cfg['device_id'])}/turns",
+                                {"text": text[:2000], "device_id": self.cfg["device_id"]})
+        except RuntimeError as e:
+            if not mid_task and any(c in str(e) for c in ("404", "405", "422")):
+                return await self.start_task(text)
+            raise
+        tid, intent = str(r.get("task_id") or ""), str(r.get("intent") or "")
+        new = intent in ("new_task", "replace") and tid and (
+            tid != self.task_id or self.task_state in TERMINAL)
+        if new:
+            await self.adopt_task(tid, shown=text, reset=mid_task)
+            if reason:
+                await self.emit({"type": "step", "task_id": tid, "kind": "note",
+                                 "text": f"Kill switch was on ({reason}); released because you "
+                                         "started a new task."})
+        await self.emit({"type": "reply", "you": text, "text": str(r.get("reply") or ""),
+                         "intent": intent, "task_id": tid, "new_task": bool(new),
+                         "mid_task": mid_task})
+
+    async def adopt_task(self, task_id: str, shown: str | None = None,
+                         reset: bool = True) -> None:
         try:
             t = await self._api("GET", f"/v1/tasks/{task_id}")
         except Exception as e:
             log.info("adopt %s failed: %s", task_id, e)
             return
-        if t.get("state") in TERMINAL:
+        if t.get("state") in TERMINAL and shown is None:
             return
         # A NEW spoken request is the same "carry on" as a typed one: release a kill switch
         # left from the previous task (live: every voice task was stopped at its first
         # action by a STOP file from an earlier, cancelled task).
-        reason = self.safety.engaged or (self.safety.check_kill()
-                                         if self.safety.stop_file.exists() else "")
-        if reason:
-            self.safety.reset_kill()
-            self.safety.log({"event": "kill_switch_reset", "reason": "new task by voice"})
-            await self.emit(self.hello())
-        self.perms.new_task()
-        self._denied.clear()
-        self._sync_allowed()
-        self.task_id, self.task_state = task_id, t.get("state", "RUNNING")
+        if reset:
+            reason = self.safety.engaged or (self.safety.check_kill()
+                                             if self.safety.stop_file.exists() else "")
+            if reason:
+                self.safety.reset_kill()
+                self.safety.log({"event": "kill_switch_reset", "reason": "new task by voice"})
+                await self.emit(self.hello())
+            self.perms.new_task()
+            self._denied.clear()
+            self._sync_allowed()
+        # Typed and already done (the fast lane can finish in a second): follow it anyway —
+        # the first catch-up shows the result.
+        state = t.get("state", "RUNNING")
+        self.task_id, self.task_state = task_id, ("RUNNING" if state in TERMINAL else state)
+        if reset and self.desktop is not None:
+            self.desktop.target_hwnd = 0         # start from the overview, not the foreground
+            self.desktop.web_active = False
+        prompt = t.get("prompt", "")
         await self.emit({"type": "task", "task_id": task_id, "state": self.task_state,
-                         "prompt": t.get("prompt", ""), "via": "voice"})
+                         "prompt": shown or prompt, "understood": prompt if shown and
+                         shown.strip() != prompt.strip() else "",
+                         "via": "typed" if shown is not None else "voice"})
         if self._events_task:
             self._events_task.cancel()
         self._events_task = asyncio.create_task(self._follow(task_id))
@@ -493,7 +550,7 @@ class Engine:
             await self.pair(m.get("server", ""), m.get("code", ""))
             await self.emit(self.hello())
         elif t == "start_task":
-            await self.start_task(str(m.get("prompt", "")).strip())
+            await self.converse(str(m.get("prompt", "")).strip())
         elif t == "stop":
             await self.stop_task()
         elif t == "permission":
@@ -506,10 +563,11 @@ class Engine:
         elif t == "resume":
             self.agent.resume()
         elif t == "guide":
-            tid = str(m.get("task_id") or self.task_id)
+            # Typed while a task runs: the conversational brain decides (an instruction for
+            # it, a different request, volume, a question…), same as when it's said.
             text = str(m.get("text") or "").strip()
-            if tid and text:
-                await self._api("POST", f"/v1/tasks/{tid}/guide", {"text": text[:400]})
+            if text:
+                await self.converse(text, mid_task=True)
         elif t in ("voiceprint_add", "voiceprint_clear", "voiceprint_status"):
             # "Only my voice": the server turns each clip into a voiceprint (keeps no audio).
             try:

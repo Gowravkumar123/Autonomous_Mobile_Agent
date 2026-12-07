@@ -17,6 +17,7 @@ out; this class is transport-agnostic and testable without any audio stack.
 from __future__ import annotations
 
 import asyncio
+import collections
 import logging
 import re
 import time
@@ -115,6 +116,8 @@ class Backend:
     # similarity, or (similarity, the user's part of the clip) when found inside a long clip
     verify: Callable[[bytes], Awaitable[Any]] | None = None
     verify_threshold: float = 0.45
+    # The conversational brain's model call (system, user, **kw) -> dict; None = rules only.
+    think: Callable[..., Awaitable[dict]] | None = None
 
 
 @dataclass
@@ -207,6 +210,8 @@ class VoiceSession:
         self._engaged = False
         self._last_busy = 0.0
         self._verified = False          # the current turn passed the voiceprint check
+        # What was said lately, both ways — the brain's short-term memory.
+        self.dialog: collections.deque = collections.deque(maxlen=20)
 
     # ------------------------------------------------------------------ #
     # lifecycle
@@ -410,6 +415,9 @@ class VoiceSession:
             await self._send({"type": "transcript", "final": True, "text": text,
                               "confidence": round(conf, 2)})
         turn["intent"], turn["task_id"] = intent, self.task_id
+        if text and not intent.startswith("ignored"):
+            # Before Zoro's reply (say() adds that), so the order reads naturally.
+            self.dialog.append(("User", text))
         self.turns.append(turn)
         self.b.record_turn(turn)
         if reply:
@@ -515,32 +523,19 @@ class VoiceSession:
             # Anything else is a fresh request: fall through and route it normally.
         if active and p.kind == "approval":
             if YES.match(text):
-                if p.risk >= 4:
-                    # Blueprint 7: a spoken yes is never enough for payments/auth.
-                    return ("I can't take a spoken yes for payments or sign-ins. Please "
-                            "confirm it in the app.", "approval_needs_app")
-                if p.code and not (self._verified or source != "voice"):
-                    # Code on the PC: only the user's own (voiceprint-checked) yes.
-                    return ("I can only run code on a yes in your own voice — teach me your "
-                            "voice in Settings, or tap Run it in the app.", "approval_needs_app")
-                ok, res = await self.b.ctl(self.task_id, "decide_approval",
-                                           approval_id=p.approval_id, approved=True,
-                                           note="spoken approval" + (" (voiceprint verified)"
-                                                                     if self._verified else ""),
-                                           approver=f"voice:{self.owner}")
-                self.pending = Pending()
-                return (("Okay, going ahead." if ok else f"I couldn't apply that: {res}."),
-                        "approve")
+                return await self._approve(True, source)
             if NO.match(text) or stop:
-                ok, res = await self.b.ctl(self.task_id, "decide_approval",
-                                           approval_id=p.approval_id, approved=False,
-                                           note="spoken rejection",
-                                           approver=f"voice:{self.owner}")
-                self.pending = Pending()
-                return ("Okay, I won't do that.", "reject")
+                return await self._approve(False, source)
             if _has_content(text) and len(text.split()) >= 3 and (explicit or self._verified):
-                # Something else said meanwhile ("Zoro, can you clear all the tabs?"): pass it
-                # on instead of insisting on yes/no (live).
+                # Something else said meanwhile ("Zoro, can you clear all the tabs?"): the
+                # brain decides what it is; else pass it on (live: "say yes or no" loop).
+                d = await self._think(text, conf, source, task, active)
+                if d is not None and d.intent in ("approve", "reject"):
+                    return await self._approve(d.intent == "approve", source)
+                if d is not None and d.intent not in ("ignore", "answer"):
+                    reply, intent = await self._execute(d, text, task, active, source)
+                    return ((reply + " " if reply else "") +
+                            "The step before still needs your yes or no.", intent)
                 if await self.b.ctl(self.task_id, "guide", text=text):
                     return ("Got it. The step before still needs your yes or no.", "guide")
             return ("Please say yes to approve or no to cancel"
@@ -562,11 +557,38 @@ class VoiceSession:
                 self._explicit_until = time.monotonic() + self.cfg.attention_after_reply_s + 6
                 return ("Okay, stopped. What should I do now?", "cancel")
             return ("Okay, stopping.", "cancel")
-        if active and p.kind == "ask" and _side(text):
-            # "Can you increase the volume?" while Zoro waits for an answer: do it, keep
-            # the question open (live: it was taken as the answer and derailed the task).
-            await self.b.ctl(self.task_id, "guide", text=text)
-            return ("Okay.", "side_command")
+        if _side(text):
+            # Volume / next track / close tabs: instant, never a model call, and never
+            # disturbs a running task or an open question (live: it derailed both).
+            if active:
+                await self.b.ctl(self.task_id, "guide", text=text)
+                return ("Okay.", "side_command")
+            return await self._start(text)
+        if active and PAUSE.match(text):
+            await self.b.ctl(self.task_id, "pause")
+            return ("Pausing.", "pause")
+        if active and RESUME.match(text):
+            await self.b.ctl(self.task_id, "resume")
+            return ("Resuming.", "resume")
+        if STATUS.search(text) and len(text.split()) <= 6:
+            return (self._status_line(task), "status")
+        if not active and (PAUSE.match(text) or RESUME.match(text)):
+            # Nothing running: "pause" / "resume" means the music.
+            return await self._start("pause the music")
+        if not active and STOP.match(text):
+            return ("Nothing is running right now.", "idle_control")
+        if not active and not p.kind and _plain_command(text) and (
+                source != "voice" or self._verified or conf >= self.cfg.task_confidence):
+            return await self._start(text)        # "play X", "weather in Y": no model call
+        if not p.kind and _about_zoro(text):
+            # "Do you know Telugu?": Zoro answers from its own capability facts (fast lane)
+            # — more reliable than the brain improvising (live: it started a task).
+            return await self._start(text)
+        if self.b.think is not None:
+            d = await self._think(text, conf, source, task, active)
+            if d is not None:
+                return await self._execute(d, text, task, active, source)
+        # ---- rule-based fallback (no brain configured, or the model call failed) -------
         if active and p.kind == "ask":
             # A verified voice needs less STT confidence (live: "Roshini. Roshini." at
             # ~0.4 got "Sorry, I didn't catch your answer" three times).
@@ -581,19 +603,8 @@ class VoiceSession:
                 await asyncio.sleep(0.1)
             self.pending = Pending()
             return ("Got it.", "answer")
-        if active and PAUSE.match(text):
-            await self.b.ctl(self.task_id, "pause")
-            return ("Pausing.", "pause")
-        if active and RESUME.match(text):
-            await self.b.ctl(self.task_id, "resume")
-            return ("Resuming.", "resume")
         if STATUS.search(text):
             return (self._status_line(task), "status")
-        if PAUSE.match(text) or RESUME.match(text):
-            # Nothing running: "pause" / "resume" means the music.
-            return await self._start("pause the music")
-        if STOP.match(text):
-            return ("Nothing is running right now.", "idle_control")
         if active:
             # Something said TO Zoro while it works is an instruction for the running task
             # (live: "Roshini." and "I said happy birthday Roshini" were ignored as "busy"
@@ -613,6 +624,103 @@ class VoiceSession:
             return (f"Did you want me to: {_short(text, 120)}? Say yes to start, or no.",
                     "confirm_task")
         return await self._start(text)
+
+    # ------------------------------------------------------------------ #
+    # the conversational brain
+    # ------------------------------------------------------------------ #
+    async def _approve(self, yes: bool, source: str) -> tuple[str, str]:
+        """The user's yes/no to the open approval — the SAME rules however it was said."""
+        p = self.pending
+        if yes:
+            if p.risk >= 4:
+                # Blueprint 7: a spoken yes is never enough for payments/auth.
+                return ("I can't take a spoken yes for payments or sign-ins. Please "
+                        "confirm it in the app.", "approval_needs_app")
+            if p.code and not (self._verified or source != "voice"):
+                # Code on the PC: only the user's own (voiceprint-checked) yes.
+                return ("I can only run code on a yes in your own voice — teach me your "
+                        "voice in Settings, or tap Run it in the app.", "approval_needs_app")
+        ok, res = await self.b.ctl(self.task_id, "decide_approval",
+                                   approval_id=p.approval_id, approved=yes,
+                                   note=("spoken approval" + (" (voiceprint verified)"
+                                                              if self._verified else ""))
+                                   if yes else "spoken rejection",
+                                   approver=f"voice:{self.owner}")
+        self.pending = Pending()
+        if not yes:
+            return ("Okay, I won't do that.", "reject")
+        return (("Okay, going ahead." if ok else f"I couldn't apply that: {res}."), "approve")
+
+    async def _think(self, text: str, conf: float, source: str, task, active: bool):
+        if self.b.think is None:
+            return None
+        from .brain import build_context, decide
+        ctx = build_context(dialog=list(self.dialog), task=task, active=active,
+                            pending_kind=self.pending.kind, pending_text=self.pending.text,
+                            heard=text, source=source, confidence=conf,
+                            verified=self._verified)
+        return await decide(self.b.think, ctx)
+
+    async def _execute(self, d, text: str, task, active: bool,
+                       source: str = "voice") -> tuple[str, str]:
+        """Carry out the brain's decision with the same primitives as the rules."""
+        i, say = d.intent, d.say
+
+        async def start(cmd: str, label: str = "new_task") -> tuple[str, str]:
+            reply, intent = await self._start(cmd)
+            return (say or reply, label if intent == "new_task" else intent)
+
+        if i == "ignore":
+            return ("", "ignored_brain")
+        if i == "chat":
+            return (say or "Okay.", "chat")
+        if i == "status":
+            return (self._status_line(task), "status")
+        if i in ("approve", "reject"):
+            if self.pending.kind == "approval":
+                return await self._approve(i == "approve", source)
+            return (say, "chat")
+        if i in ("cancel", "pause", "resume"):
+            if not active:
+                if i == "cancel":
+                    return ("Nothing is running right now.", "idle_control")
+                return await start("pause the music")
+            await self.b.ctl(self.task_id, i)
+            if i == "cancel":
+                self.pending = Pending()
+            return (say or {"cancel": "Okay, stopping.", "pause": "Pausing.",
+                            "resume": "Resuming."}[i], i)
+        if (i in ("do", "replace") and active and self.pending.kind == "ask"
+                and len(text.split()) <= 4 and not REQUEST.search(text)):
+            i = "answer"                     # a bare "Roshini. Roshini." answers the question
+        if i == "answer":
+            if not active:                   # nothing asked, nothing running: just talk
+                return (say or "Okay.", "chat")
+            if active and self.pending.kind == "ask":
+                for _ in range(20):          # the question can arrive before the task waits
+                    if await self.b.ctl(self.task_id, "resolve_answer",
+                                        facts={"clarification_answer": d.text or text}):
+                        break
+                    await asyncio.sleep(0.1)
+                self.pending = Pending()
+                return (say or "Got it.", "answer")
+            i = "guide"                      # no question open: it's an instruction
+        if i == "guide":
+            if active and await self.b.ctl(self.task_id, "guide", text=d.text or text):
+                return (say or "Got it.", "guide")
+            return await start(d.command or d.text or text)
+        if i == "side":
+            if active:
+                await self.b.ctl(self.task_id, "guide", text=d.command)
+                return (say or "Okay.", "side_command")
+            return await start(d.command)
+        # do / replace
+        if active:
+            await self.b.ctl(self.task_id, "cancel")
+            self.pending = Pending()
+            self.task_id = ""
+            return await start(d.command, "replace")
+        return await start(d.command)
 
     async def _start(self, text: str) -> tuple[str, str]:
         self.task_id = await self.b.create_task(text)
@@ -651,14 +759,16 @@ class VoiceSession:
     def _narrate(self, ev: dict) -> str:
         kind, detail, data = ev.get("kind"), ev.get("detail", ""), ev.get("data") or {}
         if kind == "ask_user":
-            self.pending = Pending("ask", self.task_id)
             qs = data.get("questions") or [detail]
-            return " ".join(q for q in qs if q)
+            line = " ".join(q for q in qs if q)
+            self.pending = Pending("ask", self.task_id, text=line)
+            return line
         if kind == "approval":
             ap = data.get("approval") or {}
             is_code = ap.get("voice_ok") is False
             self.pending = Pending("approval", self.task_id, ap.get("approval_id", ""),
-                                   int(ap.get("risk_level") or 0), code=is_code)
+                                   int(ap.get("risk_level") or 0), code=is_code,
+                                   text=str(ap.get("purpose") or ap.get("reason") or detail))
             if is_code:
                 # Running code: a spoken yes counts only in the user's verified voice.
                 why = _short(str(ap.get("purpose") or ""), 160)
@@ -713,7 +823,9 @@ class VoiceSession:
     # ------------------------------------------------------------------ #
     def say(self, text: str) -> None:
         if text:
-            self._say.put_nowait((self._gen, text))
+            self.dialog.append(("Zoro", text))
+            if self.transport is not None:      # typed turn, no voice link: nothing to speak
+                self._say.put_nowait((self._gen, text))
 
     async def _speak_loop(self) -> None:
         while True:
@@ -786,6 +898,24 @@ def _chunks(text: str, limit: int = 180) -> list[str]:
         if sent:
             out.append(sent)
     return out or [text]
+
+
+def _plain_command(text: str) -> bool:
+    """An unambiguous command the fast lane runs as-is: no need to ask the brain. Anything
+    referring back ('play it again', 'that one') or conversational goes to the brain."""
+    from ..agent.fastlane import parse
+    c = parse(text)
+    if c is None or c.kind in ("chat", "ask"):
+        return False
+    if re.search(r"\b(it|that|this|again|same|those|these|instead|meant|not)\b",
+                 c.arg + " " + text, re.I):
+        return False
+    return True
+
+
+def _about_zoro(text: str) -> bool:
+    from ..agent.fastlane import chat_question
+    return chat_question(text)
 
 
 def _side(text: str) -> bool:
