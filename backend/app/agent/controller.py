@@ -68,6 +68,35 @@ def _device_catalog(specs: list[dict]) -> str:
 MAX_STEPS = 40
 
 
+def _best_title(query: str, videos: list[dict]) -> dict:
+    """The result whose title matches what was asked, not blindly the first (live: 'Roshni
+    Roshini' played 'Roshni Se' from Asoka). Ties keep YouTube's order."""
+    import difflib
+
+    def words(s: str) -> list[str]:
+        return [w for w in re.findall(r"[a-z0-9]+", (s or "").lower()) if len(w) > 1]
+    q = words(query)
+    if not q:
+        return videos[0]
+
+    def score(i_v):
+        i, v = i_v
+        t = words(v.get("title", ""))
+        hits = 0
+        for w in q:                     # each title word matches one query word at most
+            j = next((j for j, x in enumerate(t)
+                      if difflib.SequenceMatcher(None, w, x).ratio() >= 0.8), None)
+            if j is not None:
+                hits += 1
+                t = t[:j] + t[j + 1:]
+        hit = hits / len(q)
+        t = words(v.get("title", ""))
+        # whole phrase in order ("roshni roshni") beats scattered words
+        phrase = " ".join(q) in " ".join(t)
+        return (hit + (0.5 if phrase else 0), -i)
+    return max(enumerate(videos), key=score)[1]
+
+
 class AgentController:
     def __init__(self, llm: LLMRouter, policy: PolicyEngine, devices: DeviceRegistry,
                  store: TaskStore, memory: MemoryManager):
@@ -374,6 +403,7 @@ class AgentController:
                      "play": ["Find it with youtube.search", "Open the top video"],
                      "open_url": [f"Open {cmd.arg}"], "open_app": [f"Open {cmd.arg}"],
                      "ask": ["Search with web.search", "Answer from the results"],
+                     "chat": ["Answer directly"],
                      "volume": ["Set the volume (pc.volume)"], "media": ["Media key (pc.media)"],
                      "tabs": ["Close Zoro's tabs (pc.tabs)"],
                      "canva_design": ["Make it with Canva (canva.make-design)",
@@ -413,6 +443,19 @@ class AgentController:
         if cmd.kind == "weather":
             res = await tool("weather.current", {"location": cmd.arg})
             return finish(res.text) if res is not None and res.ok else hand_over("weather lookup failed")
+        if cmd.kind == "chat":
+            # A question about Zoro itself: a direct, friendly answer (no web search).
+            from ..config import get_settings
+            from ..llm.prompts import ZORO_SELF_SYSTEM
+            try:
+                data = await self.llm.complete_json_fast(
+                    ZORO_SELF_SYSTEM.replace("{voice_language}",
+                                             get_settings().voice_language or "auto"),
+                    f"USER: {task.prompt}", temperature=0.4, max_tokens=300)
+            except Exception as e:                       # noqa: BLE001
+                return hand_over(f"chat answer failed ({type(e).__name__})")
+            answer = str(data.get("answer") or "").strip()
+            return finish(answer) if answer else hand_over("no chat answer")
         if cmd.kind == "ask":
             # One search + ONE fast model call that answers only from the results.
             res = await tool("web.search", {"query": cmd.arg, "max_results": 6})
@@ -475,10 +518,11 @@ class AgentController:
             target, title = st["edit_url"], st.get("title") or "your design"
             task.plan_step = 1
         if cmd.kind == "play":
-            res = await tool("youtube.search", {"query": cmd.arg, "max_results": 3})
+            res = await tool("youtube.search", {"query": cmd.arg, "max_results": 5})
             if res is None or not res.ok or not res.structured:
                 return hand_over("YouTube search failed")
-            target, title = res.structured[0]["url"], res.structured[0].get("title", "")
+            best = _best_title(cmd.arg, res.structured)
+            target, title = best["url"], best.get("title", "")
             task.plan_step = 1
         action = AgentAction(type=ActionType.OPEN_APP, text=target,
                              thought=f"Fast lane: open {title or target}.")

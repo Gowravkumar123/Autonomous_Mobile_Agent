@@ -122,7 +122,7 @@ async def controller_fast_lane() -> None:
     c.store.create(t)
     await asyncio.wait_for(c.run_task(t), 20)
     check(t.state == TaskState.COMPLETED and not llm
-          and calls == [("youtube.search", {"query": "trending Telugu song", "max_results": 3})]
+          and calls == [("youtube.search", {"query": "trending Telugu song", "max_results": 5})]
           and dev.acts and dev.acts[0]["type"] == "open_app"
           and dev.acts[0]["text"] == "https://www.youtube.com/watch?v=abc123",
           f"play: one search + open the top video, no model calls ({t.history})")
@@ -283,12 +283,33 @@ async def instant_controls() -> None:
         prev.summary = "[OK] Playing 'Sajanka x Krodax - Roshini' on YouTube"
         app.state.store.create(prev)
         p = _with_correction("I meant it is Roshni, Roshni.", "me")
-        check("corrects my previous request" in p and "Sajanka" in p
-              and _with_correction("play Roshni Roshni", "me") == "play Roshni Roshni"
-              and _with_correction("I meant it is Roshni.", "someone-else").startswith("I meant"),
-              "'I meant …' right after a task corrects THAT task (with what was done)")
+        check("corrects the user's previous request" in p and "Sajanka" in p
+              and _with_correction("play Roshni Roshni", "me") == ""
+              and _with_correction("I meant it is Roshni.", "someone-else") == "",
+              "'I meant …' right after a task corrects THAT task (hidden context, not the "
+              "user's visible message)")
+        check(_with_correction("I meant, do you know telugu language?", "me") == "",
+              "'I meant, do you know Telugu?' is a question to Zoro, not a correction (live)")
     finally:
         app.state.store = saved
+
+    from app.agent.fastlane import chat_question
+    chats = ["I meant, do you know telugu language?", "Do you know Telugu?", "Who are you?",
+             "Zoro, what can you do?", "thank you", "can you speak Hindi"]
+    not_chat = ["do you know how to open Canva", "can you play Roshni Roshni",
+                "what is the capital of Australia", "who is the prime minister of India"]
+    check(all(chat_question(x) for x in chats) and not any(chat_question(x) for x in not_chat)
+          and parse("Do you know Telugu?").kind == "chat",
+          "questions ABOUT Zoro get a direct answer; requests and world questions don't")
+    check(parse("Can you play the song Roshni Roshini?").arg == "Roshni Roshini",
+          "'play the song X' searches for X (live: 'song Roshni Roshini')")
+    from app.agent.controller import _best_title
+    vids = [{"title": "Roshni Se Official Audio Song - Asoka | Shah Rukh Khan", "url": "u1"},
+            {"title": "Kesariya | Brahmastra", "url": "u2"},
+            {"title": "Roshni Roshni Full Video Song | Telugu", "url": "u3"}]
+    check(_best_title("Roshni Roshini", vids)["url"] == "u3"
+          and _best_title("trending songs", vids)["url"] == "u1",
+          "play: the title that matches what was asked wins (else YouTube's first)")
 
 
 async def main() -> None:

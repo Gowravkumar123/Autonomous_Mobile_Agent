@@ -53,6 +53,9 @@ class Task(BaseModel):
     # LLM usage for this task: calls, input/output/reasoning tokens, estimated cost.
     usage: dict = Field(default_factory=dict)
     prompt: str = ""
+    # Background the planner sees but the user's chat doesn't (e.g. the request this one
+    # corrects — live, that note was shown as if the user had typed it).
+    context: str = ""
     state: TaskState = TaskState.CREATED
 
     # Filled during planning.

@@ -162,6 +162,7 @@ async def research(task: Task, llm) -> str:
     web = await _web_notes_multi(queries)
     user = (f"GOAL: {task.goal}\nAPP: {app or '(choose the right app/site)'}\n"
             f"USER REQUEST: {task.prompt}\n"
+            + (f"CONTEXT: {task.context}\n" if task.context else "")
             + (f"WEB SEARCH RESULTS:\n{web}\n" if web else "WEB SEARCH: unavailable — use your knowledge.\n"))
     data = await _think(llm, RESEARCH_SYSTEM, user, temperature=0.2, max_tokens=1400)
     guide = _clip(str(data.get("guide") or ""), GUIDE_MAX)

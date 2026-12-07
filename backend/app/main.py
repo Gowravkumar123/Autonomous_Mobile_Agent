@@ -443,27 +443,32 @@ _CORRECTION = re.compile(
 
 def _with_correction(prompt: str, owner: str) -> str:
     """'I meant it is Roshni, Roshni' right after a task finished corrects THAT task. Live it
-    started a blank new task that asked 'What would you like to do with Roshni?'."""
-    if not _CORRECTION.match(prompt or ""):
-        return prompt
+    started a blank new task that asked 'What would you like to do with Roshni?'.
+    Returns hidden CONTEXT for the planner ('' if this isn't a correction) — never shown
+    as if the user had typed it."""
+    m = _CORRECTION.match(prompt or "")
+    if not m:
+        return ""
+    from .agent import fastlane
+    if fastlane.chat_question(prompt[m.end():]):
+        return ""            # "I meant, do you know Telugu?" is a question to Zoro (live)
     now = time.time()
     recent = [t for t in app.state.store.all()
               if t.owner == owner and now - t.updated_at < 300]
     if not recent:
-        return prompt
+        return ""
     prev = max(recent, key=lambda t: t.created_at)
     did = re.sub(r"^\[(OK|PAUSED|UNVERIFIED)\]\s*", "", prev.summary or "")[:300]
-    return (f"{prompt}\n(This corrects my previous request: \"{prev.prompt[:300]}\""
-            + (f" — you did: {did}" if did else "") +
-            ". Redo that request the way I meant it now; don't ask me again what I want.)")
+    return (f"This corrects the user's previous request: \"{prev.prompt[:300]}\""
+            + (f" (you did: {did})" if did else "") +
+            ". Redo that request the way they mean it now; don't ask them again what they want.")
 
 
 def _start_task(prompt: str, *, owner: str, device_id: str = "", executor: str = "",
                 start_url: str = "") -> Task:
     """The one way tasks start — REST and voice alike."""
-    prompt = _with_correction(prompt, owner)
     task = Task(prompt=prompt, device_id=device_id, owner=owner, executor=executor,
-                start_url=start_url)
+                start_url=start_url, context=_with_correction(prompt, owner))
     app.state.store.create(task)
     asyncio.create_task(app.state.controller.run_task(task))
     return task

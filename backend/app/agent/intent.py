@@ -40,6 +40,10 @@ def normalize_facts(facts: dict) -> dict:
     return out
 
 
+def _with_context(task: Task) -> str:
+    return task.prompt + (f"\n{task.context}" if task.context else "")
+
+
 async def analyze_intent(task: Task, llm: LLMRouter,
                          tool_names: list[str] | None = None,
                          memories: list[str] | None = None) -> None:
@@ -48,7 +52,8 @@ async def analyze_intent(task: Task, llm: LLMRouter,
     s = get_settings()
     try:
         data = await llm.complete_json_fast(INTENT_SYSTEM,
-                                            build_intent_user(task.prompt, tool_names, memories),
+                                            build_intent_user(_with_context(task), tool_names,
+                                                              memories),
                                             temperature=0.1, max_tokens=s.intent_max_tokens)
     except LLMError as e:
         log.warning("intent analysis failed: %s", e)

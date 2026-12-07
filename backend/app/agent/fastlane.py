@@ -143,6 +143,33 @@ def _control(t: str) -> Optional["Command"]:
     return None
 
 
+# A question to Zoro ABOUT Zoro ("do you know Telugu?", "what can you do?") -> a direct,
+# conversational answer; live it became a web search + a Wikipedia summary of Telugu.
+_CHAT = re.compile(
+    r"^(?:(?:do|can|could|will|would|are|have|did)\s+you\s+(?:know|speak|understand|read|write|"
+    r"sing|talk|like|love|remember|hear|see|listen|support|have|feel|dream|think)\b|"
+    r"(?:who|what)\s+are\s+you\b|what(?:'s|\s+is)\s+your\s+name|what\s+can\s+you\s+do|"
+    r"how\s+are\s+you|are\s+you\s+(?:there|listening|awake|ok|okay|real|a\s+robot|an?\s+ai|human)|"
+    r"(?:thank\s+you|thanks)(?:\s+(?:zoro|so\s+much|a\s+lot))?$|good\s+(?:job|morning|night|"
+    r"evening|afternoon)\b|who\s+(?:made|built|created)\s+you)", re.I)
+
+
+def chat_question(text: str) -> bool:
+    t = (text or "").strip().strip("\"'")
+    for _ in range(2):
+        t = _FILLER.sub("", t).strip()
+        t = _LEAD.sub("", t).strip()
+    t = re.sub(r"^\W*(?:(?:no|i meant|i mean|actually)\b[\s,.!]*)*", "", t, flags=re.I)
+    if len(t) > 160 or _CHAT_ACTION.search(t):
+        return False
+    return bool(_CHAT.match(t))
+
+
+# "do you know how to open X" is a request, not chat.
+_CHAT_ACTION = re.compile(r"\b(open|play|send|book|search|find|show me|download|install|"
+                          r"create|make|set|turn|close|call|message|weather)\b", re.I)
+
+
 def side_command(text: str) -> Optional["Command"]:
     """An instant control inside what the user said mid-task ("Song play hodgkin. Can you
     increase the volume?") - checked sentence by sentence."""
@@ -176,6 +203,9 @@ def parse(prompt: str) -> Optional[Command]:
     t = normalize(prompt)
     if not t or len(t) > 300 or re.search(r"\b(and then|then|after that|and also)\b", t, re.I):
         return None
+    if chat_question(re.sub(r"^\W*(?:i meant|i mean|actually)\b[\s,.]*", "", prompt or "",
+                            flags=re.I)):
+        return Command("chat", (prompt or "").strip(), needs_device=False)
     c = _control(t)
     if c is not None:
         return c
@@ -192,6 +222,9 @@ def parse(prompt: str) -> Optional[Command]:
         if _GENERIC_PLAY.match(m["q"].strip()):
             return Command("play", "top trending songs this week", needs_device=True)
         q = re.sub(r"^(?:me\s+|some\s+|a\s+|the\s+)+", "", m["q"].strip(), flags=re.I)
+        # "play the song Roshni Roshni" -> "Roshni Roshni" (live: searched "song Roshni …")
+        q = re.sub(r"^(?:song|songs|video|track|music)\s+(?:called\s+|named\s+|titled\s+)?",
+                   "", q, flags=re.I).strip()
         return Command("play", q, needs_device=True) if len(q) >= 2 else None
     m = _OPEN.match(t)
     if m is None:
