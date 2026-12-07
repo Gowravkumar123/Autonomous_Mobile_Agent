@@ -229,6 +229,9 @@ function buildTrayMenu() {
       click: (item) => { setVoicePrefs({ wake: item.checked });
                          send('command', { type: 'wake', on: item.checked }); } },
     { type: 'separator' },
+    { label: "Show Zoro's desktop", click: () => send('command', { type: 'zoro_desktop', show: true }) },
+    { label: 'Back to my desktop', click: () => send('command', { type: 'zoro_desktop', show: false }) },
+    { type: 'separator' },
     { label: 'Stop current task', click: () => send('command', { type: 'stop' }) },
     { label: 'Emergency stop (kill switch)', click: () => send('command', { type: 'kill' }) },
     { type: 'separator' },

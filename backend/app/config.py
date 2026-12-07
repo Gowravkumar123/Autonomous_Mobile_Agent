@@ -90,6 +90,9 @@ class Settings(BaseSettings):
     # "Only my voice": utterances whose voiceprint similarity is below this are ignored
     # (WeSpeaker ResNet34; same speaker ~0.8+, others ~0.2 in tests). Stored per owner.
     voiceprint_threshold: float = 0.45
+    # Long clips (spoken over music/chatter) are also scored in 1.5 s windows; a window must
+    # match more clearly (short windows score noisier). Tests: user 0.69-0.79, others <=0.23.
+    voiceprint_window_threshold: float = 0.55
     voiceprint_path: str = "voiceprints/voiceprints.json"
     voice_task_confidence: float = 0.55  # spoken new tasks below this are read back first
     voice_ice_servers: str = "stun:stun.l.google.com:19302"   # WebRTC (comma-separated)

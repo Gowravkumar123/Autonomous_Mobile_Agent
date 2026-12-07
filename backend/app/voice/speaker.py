@@ -121,6 +121,33 @@ def similarity(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.dot(a, b) / ((np.linalg.norm(a) + 1e-9) * (np.linalg.norm(b) + 1e-9)))
 
 
+LONG_MS = 3000          # clips longer than this are also checked window by window
+WIN_MS, HOP_MS = 1500, 500
+
+
+def best_window(pcm: bytes, vp: np.ndarray, threshold: float) -> tuple[float, bytes | None]:
+    """The user speaking OVER music or other talk: the room never goes quiet, so the
+    command arrives inside one long clip whose overall similarity the other sound drags
+    down (live: 8.4 s clips at 0.41 / 0.22 while YouTube played). Score 1.5 s windows;
+    if some clearly match the user, return the best score and ONLY the audio around
+    those windows (so the transcript isn't polluted by the other sound either)."""
+    a = np.frombuffer(pcm, dtype=np.int16)
+    win, hop = RATE * WIN_MS // 1000, RATE * HOP_MS // 1000
+    if len(a) < RATE * LONG_MS // 1000:
+        return -1.0, None
+    scores = []
+    for start in range(0, len(a) - win + 1, hop):
+        e = embed(a[start:start + win].tobytes())
+        scores.append((similarity(e, vp) if e is not None else -1.0, start))
+    best = max(s for s, _ in scores)
+    hits = [st for s, st in scores if s >= threshold]
+    if not hits:
+        return best, None
+    pad = RATE * 300 // 1000
+    lo, hi = max(0, hits[0] - pad), min(len(a), hits[-1] + win + pad)
+    return best, a[lo:hi].tobytes()
+
+
 # ---------------------------------------------------------------------------- store
 class VoiceprintStore:
     """Per-owner voiceprints in a JSON file (only the 256 numbers; no audio)."""

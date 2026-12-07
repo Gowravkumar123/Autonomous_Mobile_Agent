@@ -147,6 +147,7 @@
       case 'permissions': return renderPerms(ev.always || []);
       case 'chrome_profiles': return renderProfiles(ev);
       case 'canva': return onCanva(ev);
+      case 'zoro_desktop': $('watchBtn').textContent = ev.watching ? 'Back to mine' : 'Watch'; return;
       case 'voiceprint': return renderVoiceprint(ev.clips || 0);
       case 'error': return onError(ev);
       case 'voice': return voice.onServerEvent(ev.event);
@@ -171,6 +172,9 @@
   function onHello(h) {
     hello = h;
     renderCanva(!!h.canva_connected);
+    $('ownDesktop').checked = h.own_desktop !== false;
+    $('watchBtn').classList.toggle('hidden', h.own_desktop === false);
+    $('showDesk').disabled = $('backDesk').disabled = h.own_desktop === false;
     if (h.paired) send({ type: 'voiceprint_status' });
     $('pairView').classList.toggle('hidden', h.paired);
     $('mainView').classList.toggle('hidden', !h.paired);
@@ -435,6 +439,11 @@
   $('closeDrawer').addEventListener('click', () => $('drawer').classList.add('hidden'));
   $('killBtn').addEventListener('click', () => send({ type: 'kill' }));
   $('canvaConnect').addEventListener('click', () => send({ type: 'canva_connect' }));
+  $('ownDesktop').addEventListener('change', (e) => send({ type: 'set_own_desktop', on: e.target.checked }));
+  $('showDesk').addEventListener('click', () => send({ type: 'zoro_desktop', show: true }));
+  $('backDesk').addEventListener('click', () => send({ type: 'zoro_desktop', show: false }));
+  $('watchBtn').addEventListener('click', () =>
+    send({ type: 'zoro_desktop', show: $('watchBtn').textContent === 'Watch' }));
   $('canvaDisconnect').addEventListener('click', () => send({ type: 'canva_disconnect' }));
   $('resetKillBtn').addEventListener('click', () => send({ type: 'reset_kill' }));
   $('repairBtn').addEventListener('click', () => {

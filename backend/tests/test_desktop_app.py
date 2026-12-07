@@ -114,6 +114,60 @@ async def unit_result_once() -> None:
     check(eng.task_state == "COMPLETED", "...and the engine treats the answered task as finished")
 
 
+async def unit_own_desktop() -> None:
+    """Zoro's own virtual desktop: the setting persists and reaches the browser; the app's
+    Watch / Back buttons switch desktops; popups are kept on Zoro's desktop too."""
+    from onepiece_desktop.webdrive import ZoroBrowser
+    eng = Engine(home=Path(tempfile.mkdtemp()))
+    sent: list[dict] = []
+
+    async def emit(ev: dict) -> None:
+        sent.append(ev)
+    eng.emit = emit                                    # type: ignore[assignment]
+    check(eng.hello()["own_desktop"] is True, "own desktop is on by default")
+    calls: list = []
+
+    class Web:
+        def set_own_desktop(self, on):
+            calls.append(("set", on))
+
+        def show_desktop(self, show):
+            calls.append(("show", show))
+            return {"ok": True, "watching": show}
+
+    class Desk:
+        web = Web()
+
+        async def run(self, fn, *a):
+            return fn(*a)
+    eng.desktop = Desk()                               # type: ignore[assignment]
+    await eng._command({"type": "set_own_desktop", "on": False})
+    check(calls == [("set", False)] and eng.cfg["own_desktop"] is False
+          and sent[-1]["own_desktop"] is False,
+          "turning it off reaches Zoro's browser, is saved, and the app is told")
+    await eng._command({"type": "zoro_desktop", "show": True})
+    check(calls[-1] == ("show", True) and sent[-1] == {"type": "zoro_desktop", "watching": True},
+          "'Show Zoro's desktop' switches the screen there (Watch button)")
+
+    class FakeVD:
+        moved: list = []
+
+        def available(self):
+            return True
+
+        def move(self, h):
+            self.moved.append(h)
+            return True
+    b = ZoroBrowser(Path(tempfile.mkdtemp()), {}, own_desktop=True)
+    b.vdesk, b._placed, b._ctx = FakeVD(), True, object()
+    b._windows = lambda: [101, 202]                    # main window + a popup
+    b._keep_away()
+    check(FakeVD.moved == [101, 202], "every Zoro Chrome window (popups too) goes to its desktop")
+    b.own_desktop, FakeVD.moved = False, []
+    b._keep_away()
+    check(FakeVD.moved == [], "...and nothing moves when the setting is off")
+
+
 async def unit_voice_relay() -> None:
     """The window's mic <-> the server voice session, through the engine (which holds the
     token). Nothing is streamed before a conversation opens; only safe controls pass."""
@@ -203,6 +257,7 @@ async def unit_voice_relay() -> None:
 async def main() -> None:
     await unit_voice_relay()
     await unit_result_once()
+    await unit_own_desktop()
     import httpx
     import uvicorn
     import websockets

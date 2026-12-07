@@ -681,8 +681,18 @@ def _voice_backend(owner: str, device_id: str):
         if vp is None:
             return None
         from .voice import speaker
-        e = await asyncio.get_running_loop().run_in_executor(None, speaker.embed, pcm)
-        return None if e is None else speaker.similarity(e, vp)
+
+        def check():
+            e = speaker.embed(pcm)
+            if e is None:
+                return None
+            sim = speaker.similarity(e, vp)
+            if sim >= s.voiceprint_threshold:
+                return sim
+            # Spoken over music / other people: find the user's part inside the long clip.
+            best, part = speaker.best_window(pcm, vp, s.voiceprint_window_threshold)
+            return (best, part) if part is not None else max(sim, best)
+        return await asyncio.get_running_loop().run_in_executor(None, check)
 
     return Backend(create_task=create, lookup=_lookup, ctl=_ctl,
                    subscribe=app.state.store.subscribe,

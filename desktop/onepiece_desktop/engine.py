@@ -264,7 +264,8 @@ class Engine:
             if self.cfg.get("web_mode", True) and self.input_mode == "mouse":
                 # Web tasks run in Zoro's own Chrome over DevTools (not the user's mouse).
                 from .webdrive import ZoroBrowser
-                self.desktop.web = ZoroBrowser(self.home, self.desktop.apps)
+                self.desktop.web = ZoroBrowser(self.home, self.desktop.apps,
+                                               own_desktop=self.cfg.get("own_desktop", True))
         self.agent = DesktopAgent(self.cfg["server"], self.cfg["device_id"], self.cfg["token"],
                                   self.desktop, self.safety, on_push=self._on_push,
                                   gate=self._gate, on_screen=self._on_screen,
@@ -299,6 +300,7 @@ class Engine:
                 "task_id": self.task_id, "task_state": self.task_state,
                 "permissions": sorted(self.perms.always),
                 "canva_connected": self.canva.connected,
+                "own_desktop": bool(self.cfg.get("own_desktop", True)),
                 # The mouse-corner kill only latches in memory (no STOP file) — live, the
                 # app showed "Kill switch off" while every action was being refused.
                 "kill_switch": self.safety.engaged or
@@ -519,6 +521,24 @@ class Engine:
                                     {"worked": bool(m.get("worked"))})
                 await self.emit({"type": "feedback_ack", "task_id": tid,
                                  "note": r.get("note", "")})
+        elif t == "set_own_desktop":
+            # Web tasks on Zoro's own virtual desktop (on) or on the user's screen (off).
+            on = bool(m.get("on"))
+            self.cfg["own_desktop"] = on
+            self._save_cfg()
+            web = self.desktop.web if self.desktop is not None else None
+            if web is not None:
+                await self.desktop.run(web.set_own_desktop, on)
+            await self.emit(self.hello())
+        elif t == "zoro_desktop":
+            # "Show Zoro's desktop" / "Back to my desktop" (watch what it's doing).
+            web = self.desktop.web if self.desktop is not None else None
+            if web is None:
+                raise RuntimeError("Zoro's browser isn't set up (web mode is off)")
+            r = await self.desktop.run(web.show_desktop, bool(m.get("show")))
+            if not r.get("ok"):
+                raise RuntimeError(r.get("error") or "couldn't switch desktops")
+            await self.emit({"type": "zoro_desktop", "watching": r.get("watching", False)})
         elif t == "chrome_profiles":
             await self.emit({"type": "chrome_profiles", "profiles": chrome_profiles(),
                              "current": self.cfg.get("chrome_profile", "")})

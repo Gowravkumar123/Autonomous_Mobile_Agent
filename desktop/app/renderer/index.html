@@ -53,7 +53,8 @@
     </form>
   </section>
   <aside class="live">
-    <div class="live-head"><span class="label">Live view</span><span class="muted" id="liveApp">No app yet</span></div>
+    <div class="live-head"><span class="label">Live view</span><span class="muted" id="liveApp">No app yet</span>
+      <button type="button" class="ghost small hidden" id="watchBtn" title="Switch your screen to Zoro's desktop (Win+Ctrl+Left/Right also works)">Watch</button></div>
     <div class="screen" id="screen"><p class="muted" id="screenHint">Zoro shows the app it is using here.</p><img id="screenImg" alt="" class="hidden"></div>
     <div class="live-step muted" id="liveStep"></div>
   </aside>
@@ -82,6 +83,16 @@
     <p class="muted small">The wake word is recognised offline on this PC — nothing is sent until
       you say "Hey Zoro" (or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Z</kbd>). Then the
       conversation goes to your server until it goes quiet. First use downloads a ~40 MB model.</p>
+  </section>
+  <section>
+    <h3>Zoro's own desktop</h3>
+    <label class="row"><input type="checkbox" id="ownDesktop"> Work on a separate desktop</label>
+    <div class="row"><button class="ghost" id="showDesk">Show Zoro's desktop</button>
+      <button class="ghost" id="backDesk">Back to my desktop</button></div>
+    <p class="muted small" id="deskNote">Zoro browses on its own virtual desktop ("Zoro" in
+      Task View), so it never takes over your screen or mouse. Music still plays. Peek any time
+      with <kbd>Win</kbd>+<kbd>Tab</kbd> or <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>←</kbd>/<kbd>→</kbd>.
+      Desktop apps (not websites) still run on your screen.</p>
   </section>
   <section>
     <h3>Canva</h3>

@@ -41,6 +41,13 @@ ALLOW = re.compile(r"^\W*(allow|allowed|permit|grant)( it| that| once| this( tim
 ALWAYS = re.compile(r"^\W*(always( allow(ed)?)?|allow( it)? always)\W*$", re.I)
 DENY = re.compile(r"^\W*(deny|denied|don'?t allow|do not allow|block( it)?|disallow)\W*$", re.I)
 STOP = re.compile(r"^\W*(stop|cancel|abort|never ?mind|forget it)\b.{0,20}$", re.I)
+# "stop the task" INSIDE a longer sentence (live: "Moment. Zoro currently stop the task and
+# do a new task." was taken as the answer to Zoro's pending question).
+STOP_ANY = re.compile(r"\b(stop|cancel|abort|end|kill|quit|drop)\s+(?:the\s+|this\s+|that\s+|"
+                      r"your\s+|current\s+|ongoing\s+)*(task|job|work|it|everything|"
+                      r"what you'?re doing)\b", re.I)
+GENERIC_NEW = re.compile(r"^\W*(do\s+)?(a\s+|another\s+|some\s+)?(new|different|other)\s+"
+                         r"(task|thing|job)|^\W*(do\s+)?something\s+else", re.I)
 PAUSE = re.compile(r"^\W*(pause|hold on|wait( a (sec|second|minute|moment))?)\W*$", re.I)
 RESUME = re.compile(r"^\W*(resume|continue|carry on|go on|keep going)\W*$", re.I)
 STATUS = re.compile(r"\b(status|what are you doing|where are you|how('?s| is) it going|"
@@ -105,7 +112,8 @@ class Backend:
     record_turn: Callable[[dict], None] = lambda t: None
     # Speaker check: similarity of an utterance to the owner's voiceprint, or None when
     # there is no voiceprint / the clip is too short to judge.
-    verify: Callable[[bytes], Awaitable[Optional[float]]] | None = None
+    # similarity, or (similarity, the user's part of the clip) when found inside a long clip
+    verify: Callable[[bytes], Awaitable[Any]] | None = None
     verify_threshold: float = 0.45
 
 
@@ -349,6 +357,9 @@ class VoiceSession:
                     # Only the user's voice: check the voiceprint BEFORE transcribing, so
                     # other people's talk is dropped (and never sent to the STT service).
                     sim = await self._speaker(payload) if source == "audio" else None
+                    if isinstance(sim, tuple):
+                        # The user spoke over music/other talk: transcribe only their part.
+                        sim, payload = sim
                     if sim is not None and sim < self.b.verify_threshold:
                         self._record_ignored("other_speaker", speech_ms, sim)
                         continue
@@ -357,14 +368,14 @@ class VoiceSession:
                     stt_ms = int((time.monotonic() - t0) * 1000)
                     self._verified = sim is not None
                     await self._handle_turn("voice", text, stt_ms, conf, speech_ms, overlapped,
-                                            addressed=(source == "ptt"))
+                                            addressed=(source == "ptt"), sim=sim)
                 else:
                     await self._handle_turn("text", payload, 0, 1.0, 0)
             except Exception:
                 log.exception("voice turn failed")
                 self.say("Sorry, something went wrong handling that.")
 
-    async def _speaker(self, pcm: bytes) -> Optional[float]:
+    async def _speaker(self, pcm: bytes) -> Any:
         if self.b.verify is None:
             return None
         try:
@@ -383,16 +394,20 @@ class VoiceSession:
 
     async def _handle_turn(self, source: str, text: str, stt_ms: float, conf: float,
                            speech_ms: int, overlapped: bool = False,
-                           addressed: bool = False) -> str:
+                           addressed: bool = False, sim: Optional[float] = None) -> str:
         text = (text or "").strip()
-        if source == "voice":
-            await self._send({"type": "transcript", "final": True, "text": text,
-                              "confidence": round(conf, 2)})
         turn = {"turn_id": uuid.uuid4().hex[:16], "session_id": self.id, "owner": self.owner,
                 "source": source, "transcript": text[:2000], "confidence": round(conf, 3),
                 "speech_ms": speech_ms, "stt_ms": int(stt_ms), "intent": "", "task_id": ""}
+        if sim is not None:
+            turn["speaker_similarity"] = round(sim, 3)
         reply, intent = await self._route(text, conf, source, speech_ms, overlapped,
                                           addressed)
+        if source == "voice" and not intent.startswith("ignored"):
+            # Only what Zoro acts on is shown as "you said" (live: side chat like "That's
+            # the thing." showed up in the app although it was ignored).
+            await self._send({"type": "transcript", "final": True, "text": text,
+                              "confidence": round(conf, 2)})
         turn["intent"], turn["task_id"] = intent, self.task_id
         self.turns.append(turn)
         self.b.record_turn(turn)
@@ -472,8 +487,10 @@ class VoiceSession:
         # is finished for the conversation. Live: every new request got "I'm still working
         # on: <weather>" after the weather answer had been given.
         active = task is not None and state not in TERMINAL and not _answered(task)
+        stop_any = STOP_ANY.search(text) if (self._verified or explicit) else None
+        stop = bool(STOP.match(text) or stop_any)
 
-        if self._local_prompt and STOP.match(text):
+        if self._local_prompt and stop:
             self._local_prompt = ""            # "stop" ends the whole task (handled below);
         elif self._local_prompt:               # the app denies its open prompt on cancel
             # Answer to the app's own prompt ("Allow Zoro to use Chrome?").
@@ -508,7 +525,7 @@ class VoiceSession:
                 self.pending = Pending()
                 return (("Okay, going ahead." if ok else f"I couldn't apply that: {res}."),
                         "approve")
-            if NO.match(text) or STOP.match(text):
+            if NO.match(text) or stop:
                 ok, res = await self.b.ctl(self.task_id, "decide_approval",
                                            approval_id=p.approval_id, approved=False,
                                            note="spoken rejection",
@@ -518,9 +535,21 @@ class VoiceSession:
             return ("Please say yes to approve or no to cancel"
                     + (" — or confirm in the app." if p.risk >= 4 else "."), "approval_unclear")
 
-        if active and STOP.match(text):
+        if active and stop:
             await self.b.ctl(self.task_id, "cancel")
             self.pending = Pending()
+            # "stop the task and open YouTube instead": the rest is the next request.
+            rest = text[stop_any.end():] if stop_any else ""
+            rest = re.sub(r"^\W*(and|then|&)?\W*(then\s+|instead\s+)?", "", rest, flags=re.I)
+            rest = re.sub(r"\s+instead\W*$", "", rest, flags=re.I).strip()
+            if (len(rest.split()) >= 2 and REQUEST.search(rest)
+                    and not GENERIC_NEW.match(rest)):
+                self.task_id = ""
+                return await self._start(rest)
+            if rest:
+                self._open_attention(self.cfg.attention_after_reply_s + 6)
+                self._explicit_until = time.monotonic() + self.cfg.attention_after_reply_s + 6
+                return ("Okay, stopped. What should I do now?", "cancel")
             return ("Okay, stopping.", "cancel")
         if active and p.kind == "ask":
             if source == "voice" and conf < self.cfg.answer_confidence:

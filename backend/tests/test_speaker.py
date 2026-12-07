@@ -132,6 +132,80 @@ async def quiet_rules() -> None:
     check(intent == "guide", "...and with a verified voiceprint, a quieter one can too")
 
 
+async def over_music_and_stop() -> None:
+    """Spoken over music: verify hands back only the user's part; ignored talk is never
+    captioned; 'stop the task' inside a sentence beats a pending question."""
+    stt_heard, sent, ops, created = [], [], [], []
+
+    async def stt(wav):
+        stt_heard.append(wav)
+        return {b"MINE": ("Can you increase the volume?", 0.8),
+                b"CHAT": ("That's the thing.", 0.31)}[wav]
+
+    async def verify(pcm):
+        return (0.71, b"MINE") if pcm.startswith(b"MUSIC") else 0.8
+
+    async def lookup(tid):
+        return _Task()
+
+    async def ctl(tid, op, **a):
+        ops.append((op, a))
+        return True
+
+    async def create(text):
+        created.append(text)
+        return "t2"
+
+    async def tts(text):
+        return None
+    q: asyncio.Queue = asyncio.Queue()
+    b = Backend(create_task=create, lookup=lookup, ctl=ctl, subscribe=lambda: q,
+                unsubscribe=lambda _q: None, stt=stt, tts=tts, verify=verify,
+                verify_threshold=0.45)
+    s = VoiceSession("desk-me3", "desktop-me", b)
+
+    class T:
+        async def send_json(self, m):
+            sent.append(m)
+
+        async def send_audio(self, f): ...
+    s.transport = T()
+    s.task_id = "t1"
+    await s.handle_json({"type": "engaged", "on": True})
+    import app.voice.session as vs
+    real = vs.pcm_to_wav
+    vs.pcm_to_wav = lambda pcm: pcm
+    worker = asyncio.create_task(s._turn_loop())
+    try:
+        await s._turns.put(("audio", b"MUSIC" + b"\x00" * 64, 8400, False))
+        await s._turns.put(("audio", b"CHAT", 1240, False))
+        for _ in range(50):
+            if len(s.turns) >= 2:
+                break
+            await asyncio.sleep(0.02)
+    finally:
+        worker.cancel()
+        vs.pcm_to_wav = real
+    check(stt_heard[0] == b"MINE" and s.turns[0]["intent"] == "guide"
+          and s.turns[0]["speaker_similarity"] == 0.71,
+          "a command spoken over music: only the user's part is transcribed and obeyed")
+    shown = [m["text"] for m in sent if m.get("type") == "transcript"]
+    check(s.turns[1]["intent"].startswith("ignored") and shown == ["Can you increase the volume?"],
+          f"ignored side talk is not shown as 'you said' ({shown})")
+
+    s.pending = vs.Pending("ask", task_id="t1")
+    s._verified = True
+    ops.clear()
+    reply, intent = await s._route("Moment. Zoro currently stop the task and do a new task.",
+                                   0.645, "voice", 5840)
+    check(intent == "cancel" and ops[0][0] == "cancel" and "What should I do" in reply,
+          f"'stop the task' inside a sentence cancels, even with a question pending ({intent})")
+    s.task_id, ops[:] = "t1", []
+    reply, intent = await s._route("Stop this task and open YouTube instead", 0.8, "voice", 3000)
+    check(intent == "new_task" and ops[0][0] == "cancel" and created[-1] == "open YouTube",
+          f"'stop this task and open YouTube instead' -> cancel, then start it ({intent} {reply} {created[-1:]})")
+
+
 def model_separation() -> None:
     if sys.platform != "win32":
         print("SKIP speaker model check (needs Windows voices)")
@@ -170,11 +244,28 @@ def model_separation() -> None:
           "voiceprints persist per user (numbers only)")
     again.clear("me")
     check(again.get("me") is None, "forget my voice")
+    # Spoken OVER another voice (music/chatter): the whole clip fails, a window finds it.
+    import numpy as np
+    w = {f.stem: np.frombuffer(f.read_bytes()[44:], dtype=np.int16).astype(np.float32)
+         for f in files}
+    mix = np.concatenate([w["v1_0"], w["v1_1"], w["v1_2"]])
+    off = len(mix) // 3
+    mix[off:off + len(w["v0_2"])] += w["v0_2"]
+    mix = np.clip(mix, -32768, 32767).astype(np.int16).tobytes()
+    whole = speaker.similarity(speaker.embed(mix), vp0)
+    best, part = speaker.best_window(mix, vp0, 0.55)
+    other = np.concatenate([w["v1_0"], w["v1_1"], w["v1_2"]]).astype(np.int16).tobytes()
+    o_best, o_part = speaker.best_window(other, vp0, 0.55)
+    check(whole < 0.45 and best >= 0.55 and part is not None and len(part) < len(mix) / 2
+          and o_part is None,
+          f"over another voice: whole clip {whole:.2f} fails, best window {best:.2f} passes "
+          f"({len(part) / 32000:.1f}s kept); the other voice alone never does ({o_best:.2f})")
 
 
 async def main() -> None:
     await session_rules()
     await quiet_rules()
+    await over_music_and_stop()
     model_separation()
     print(f"\nSPEAKER PASS  ({PASS} checks)")
 

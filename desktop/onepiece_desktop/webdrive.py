@@ -117,12 +117,18 @@ def chrome_exe(apps: dict) -> str:
 
 
 class ZoroBrowser:
-    def __init__(self, home: Path, apps: dict, max_elements: int = 220):
+    def __init__(self, home: Path, apps: dict, max_elements: int = 220,
+                 own_desktop: bool = False):
         self.profile = home / "chrome"
         self.apps = apps
         self.max_elements = max_elements
         self._pw = self._ctx = self.page = None
         self._meta: dict[int, dict] = {}
+        # Work on Zoro's own virtual desktop: everything here is DevTools (no real mouse or
+        # keyboard), so the window keeps working there while the user has their screen.
+        self.own_desktop = own_desktop
+        self.vdesk = None
+        self._placed = False
 
     # ------------------------------------------------------------------ lifecycle
     @property
@@ -149,8 +155,77 @@ class ZoroBrowser:
         for p in self._ctx.pages:
             self._wire(p)
         self.page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
+        self._placed = False
+        self._keep_away()
+
+    # ------------------------------------------------------------------ own desktop
+    def _desk(self):
+        if self.vdesk is None:
+            from .vdesk import ZoroDesktop
+            self.vdesk = ZoroDesktop()
+        return self.vdesk if self.vdesk.available() else None
+
+    def _windows(self) -> list[int]:
+        from .vdesk import browser_pids, top_windows
+        return top_windows(browser_pids(os.getpid()))
+
+    def _keep_away(self) -> None:
+        """Keep Zoro's Chrome windows (popups included) on Zoro's desktop."""
+        if not self.own_desktop or self._ctx is None:
+            return
+        try:
+            d = self._desk()
+            if d is None:
+                return
+            for h in self._windows():
+                d.move(h)
+            if not self._placed:
+                # A normal, on-screen size there (it may have been minimized or off-screen).
+                self._placed = True
+                cdp = self._ctx.new_cdp_session(self._current())
+                win = cdp.send("Browser.getWindowForTarget")
+                cdp.send("Browser.setWindowBounds", {"windowId": win["windowId"],
+                                                     "bounds": {"windowState": "normal"}})
+                cdp.send("Browser.setWindowBounds", {"windowId": win["windowId"], "bounds": {
+                    "left": 40, "top": 30, "width": 1280, "height": 860}})
+                cdp.detach()
+        except Exception as e:
+            log.info("own desktop: %s", e)
+
+    def set_own_desktop(self, on: bool) -> None:
+        """Turn it on/off now; off brings Zoro's Chrome back to the user's screen."""
+        self.own_desktop = on
+        if on:
+            self._placed = False
+            self._keep_away()
+            return
+        d = self._desk() if self.vdesk is not None else None
+        if d is None or self._ctx is None:
+            return
+        try:
+            d.bring_here(self._windows())
+        except Exception as e:
+            log.info("own desktop off: %s", e)
+
+    def show_desktop(self, show: bool) -> dict:
+        """Let the user watch: switch the screen to Zoro's desktop, or back to theirs."""
+        d = self._desk()
+        if d is None:
+            return {"ok": False, "error": (self.vdesk.error if self.vdesk else "") or
+                    "virtual desktops are not available on this Windows version"}
+        if show:
+            self._keep_away()
+            d.show()
+        else:
+            d.back()
+        return {"ok": True, "watching": d.watching()}
 
     def close(self) -> None:
+        if self.vdesk is not None and self.vdesk.available():
+            try:
+                self.vdesk.back()                 # never leave the user on an empty desktop
+            except Exception:
+                pass
         for obj, how in ((self._ctx, "close"), (self._pw, "stop")):
             try:
                 if obj is not None:
@@ -237,6 +312,7 @@ class ZoroBrowser:
         except Exception as e:
             return {"ok": False, "error": f"couldn't open {url}: {str(e)[:120]}"}
         self._settle()
+        self._keep_away()
         return {"ok": True}
 
     def act(self, a: dict) -> dict:
@@ -285,6 +361,7 @@ class ZoroBrowser:
         except Exception as e:
             return {"ok": False, "error": f"{t} failed: {str(e).splitlines()[0][:160]}"}
         self._settle()
+        self._keep_away()                          # a click may have opened a popup window
         return {"ok": True}
 
     def title(self) -> str:
