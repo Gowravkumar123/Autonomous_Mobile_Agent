@@ -32,7 +32,7 @@ PASS = 0
 FACTS = ["User prefers aisle seats in movie theatres",
          "User's mother is saved as 'Amma' in WhatsApp",
          "User's home city is Hyderabad", "User likes Telugu films",
-         "User is vegetarian", "User prefers AC 3-tier for train travel"]
+         "User is vegetarian", "User prefers paying by UPI"]
 
 
 def check(cond: bool, label: str) -> None:

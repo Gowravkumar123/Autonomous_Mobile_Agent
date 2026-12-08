@@ -39,10 +39,10 @@ from app.llm.router import LLMRouter                      # noqa: E402
 from app.policy.engine import PolicyEngine                # noqa: E402
 from app.store import TaskStore                           # noqa: E402
 from app.ws import DeviceRegistry                         # noqa: E402
-from simulator.mock_device import IrctcPhone              # noqa: E402
+from simulator.mock_device import MoviePhone              # noqa: E402
 
-PROMPT = ("Book two train tickets from Hyderabad to Bengaluru for tomorrow. "
-          "Prefer AC 3-tier. Compare trains, enter passenger details, stop before payment.")
+PROMPT = ("Book two movie tickets for Dune in Hyderabad for tomorrow. "
+          "Compare shows, pick seats and stop before payment.")
 PASS = 0
 
 
@@ -83,7 +83,7 @@ class SimPhone:
 
     def __init__(self, w, device_id="sim"):
         self.w, self.device_id = w, device_id
-        self.phone = IrctcPhone()
+        self.phone = MoviePhone()
         self.requests: list[str] = []
         self.pushes: list[tuple[str, dict]] = []
 
@@ -247,9 +247,9 @@ async def wait_http(base: str) -> None:
 
 
 async def phone_client(url: str, token: str, stats: dict, stop: asyncio.Event) -> None:
-    """The phone app's protocol, backed by the IRCTC simulator."""
+    """The phone app's protocol, backed by the movie-booking simulator."""
     import websockets
-    phone = IrctcPhone()
+    phone = MoviePhone()
     async with websockets.connect(url, additional_headers={"Authorization": f"Bearer {token}"},
                                   max_size=8 << 20) as ws:
         stats["connected"] = True

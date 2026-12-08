@@ -1,5 +1,5 @@
 """
-In-process end-to-end: drive the full controller against the scripted IRCTC phone
+In-process end-to-end: drive the full controller against the scripted movie-booking phone
 with the heuristic mock LLM. No server, no network, no API key.
 
 Run:  python -m tests.test_flow
@@ -17,15 +17,15 @@ from app.llm.router import LLMRouter
 from app.policy.engine import PolicyEngine
 from app.store import TaskStore
 from app.ws import DeviceRegistry
-from simulator.mock_device import IrctcPhone
+from simulator.mock_device import MoviePhone
 
 
 class FakeDevice:
-    """Mimics ws.DeviceSession but talks to an in-memory IrctcPhone."""
+    """Mimics ws.DeviceSession but talks to an in-memory MoviePhone."""
 
     def __init__(self, controller: AgentController, device_id="sim"):
         self.device_id = device_id
-        self.phone = IrctcPhone()
+        self.phone = MoviePhone()
         self.controller = controller
         self.task_id: str | None = None
 
@@ -58,8 +58,8 @@ async def main():
     devices.add(fake)  # type: ignore[arg-type]
 
     task = Task(prompt=(
-        "Book two train tickets from Hyderabad to Bengaluru for tomorrow. "
-        "Prefer AC 3-tier. Compare trains, enter passenger details, stop before payment."),
+        "Book two movie tickets for Dune in Hyderabad for tomorrow. "
+        "Compare shows, pick seats and stop before payment."),
         device_id="sim")
     fake.task_id = task.id
     store.create(task)
@@ -79,8 +79,8 @@ async def main():
           any("approval" in e.kind for e in task.events))
 
     assert task.state == TaskState.COMPLETED, f"expected COMPLETED, got {task.state}"
-    assert "Hyderabad" in str(task.facts.values()), "intent did not extract source city"
-    print("\nE2E PASS  (policy pause enforced, booking verified by PNR)")
+    assert "Hyderabad" in str(task.facts.values()), "intent did not extract the city"
+    print("\nE2E PASS  (policy pause enforced, booking verified by booking id)")
 
 
 if __name__ == "__main__":

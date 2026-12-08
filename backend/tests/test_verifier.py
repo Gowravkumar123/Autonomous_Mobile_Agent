@@ -37,11 +37,11 @@ def test_messaging_done_after_approval_and_message_visible():
     assert is_success(screen, skill, task) is True
 
 
-def test_train_still_completes_on_pnr():
-    skill = registry.get("train")
-    task = Task(skill="train")
+def test_movie_completes_on_booking_id():
+    skill = registry.get("movie")
+    task = Task(skill="movie")
     task.history = ["tap"] * 6
-    screen = _screen("Booking Confirmed", "PNR 2654318907")
+    screen = _screen("Booking Confirmed!", "Booking ID BMS7781234")
     assert is_success(screen, skill, task) is True
 
 

@@ -20,7 +20,7 @@ FORWARD_WORDS = [
     "add passenger", "add", "select", "apply", "submit", "send", "done",
 ]
 # Text that means the task reached a successful end state.
-SUCCESS_WORDS = ["confirmed", "booked", "pnr", "order placed", "success",
+SUCCESS_WORDS = ["confirmed", "booked", "booking id", "order placed", "success",
                  "delivered", "your order", "ticket booked", "message sent", "sent"]
 # Field label/id hints -> fact keys we might fill them with.
 FIELD_HINTS = {
@@ -53,26 +53,28 @@ class MockProvider(LLMProvider):
         facts: dict = {}
         skill = "generic"
         app = ""
-        if any(w in req for w in ["train", "irctc", "ticket from", "tier", "railway"]):
-            skill, app = "train", "cris.org.in.prs.ima"  # IRCTC Rail Connect
-            m = re.search(r"from\s+([a-z ]+?)\s+to\s+([a-z ]+?)(?:\s+for|\s+on|$)", req)
+        # Movie first: food's "eat" is inside "seats".
+        if any(w in req for w in ["movie", "cinema", "show", "pvr", "bookmyshow"]):
+            skill, app = "movie", "com.bt.bms"
+            m = re.search(r"tickets?\s+(?:for|to)\s+([a-z0-9' ]+?)(?:\s+(?:in|at|on|for|"
+                          r"tomorrow|today)\b|[.,]|$)", req)
             if m:
-                facts["from"] = m.group(1).strip().title()
-                facts["to"] = m.group(2).strip().title()
-            if "tomorrow" in req:
-                facts["date"] = "tomorrow"
-            if "3" in req and "tier" in req:
-                facts["class"] = "AC 3 Tier (3A)"
+                facts["item"] = m.group(1).strip().title()
+            m = re.search(r"\bin\s+([a-z]+)", req)
+            if m:
+                facts["city"] = m.group(1).title()
+            for d in ("tomorrow", "today", "tonight"):
+                if d in req:
+                    facts["date"] = d
+                    break
             words = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5"}
-            m2 = re.search(r"(\d+|one|two|three|four|five)\s+(?:train\s+)?ticket", req)
-            facts["passengers"] = (words.get(m2.group(1), m2.group(1)) if m2 else "1")
+            m2 = re.search(r"(\d+|one|two|three|four|five)\s+(?:movie\s+)?tickets?", req)
+            facts["passengers"] = words.get(m2.group(1), m2.group(1)) if m2 else "1"
         elif any(w in req for w in ["eat", "food", "biriyani", "biryani", "order", "hungry", "pizza"]):
             skill, app = "food", "in.swiggy.android"
             m = re.search(r"(?:eat|want|order)\s+(?:a\s+|some\s+)?([a-z ]+)", req)
             if m:
                 facts["item"] = m.group(1).strip()
-        elif any(w in req for w in ["movie", "cinema", "show", "pvr", "bookmyshow"]):
-            skill, app = "movie", "com.bt.bms"
         elif any(w in req for w in ["message", "text", "whatsapp", "good morning", "send", "tell"]):
             skill, app = "messaging", "com.whatsapp"
             m = re.search(r"(?:send|text|message|tell)\s+([a-z]+)", req)

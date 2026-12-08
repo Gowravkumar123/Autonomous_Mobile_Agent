@@ -29,8 +29,8 @@ from app.store import TaskStore                                   # noqa: E402
 from app.ws import DeviceRegistry                                 # noqa: E402
 from tests.test_flow import FakeDevice                            # noqa: E402
 
-PROMPT = ("Book two train tickets from Hyderabad to Bengaluru for tomorrow. Prefer AC 3-tier. "
-          "Compare trains, enter passenger details, stop before payment.")
+PROMPT = ("Book two movie tickets for Dune in Hyderabad for tomorrow. "
+          "Compare shows, pick seats and stop before payment.")
 PASS = 0
 
 

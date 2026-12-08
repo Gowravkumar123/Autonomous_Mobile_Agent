@@ -1,7 +1,7 @@
 """
 Voice gateway: VAD/audio units, then E2E through the real app over WS /v1/voice —
 speech frames in, VAD endpointing, STT, turn manager into the SAME task runtime (mock
-LLM + simulated IRCTC phone), narrated replies streamed back as audio, barge-in,
+LLM + simulated movie-booking phone), narrated replies streamed back as audio, barge-in,
 push-to-talk, text fallback, voice-approval safety, ownership. STT/TTS are faked (no
 Groq), everything else is real. WebRTC runs only where aiortc/PyAV can load.
 
@@ -34,10 +34,10 @@ from app.agent.state import Task, TaskState               # noqa: E402
 from app.voice import groq_audio                          # noqa: E402
 from app.voice.audio import (FRAME_BYTES, RATE, Vad, frames, pcm_to_wav, tone,  # noqa: E402
                              wav_to_pcm16k)
-from simulator.mock_device import IrctcPhone              # noqa: E402
+from simulator.mock_device import MoviePhone              # noqa: E402
 
-PROMPT = ("Book two train tickets from Hyderabad to Bengaluru for tomorrow. "
-          "Prefer AC 3-tier. Compare trains, enter passenger details, stop before payment.")
+PROMPT = ("Book two movie tickets for Dune in Hyderabad for tomorrow. "
+          "Compare shows, pick seats and stop before payment.")
 PASS = 0
 
 
@@ -130,7 +130,7 @@ class SimPhone:
     kind = "phone"
 
     def __init__(self, device_id):
-        self.device_id, self.phone = device_id, IrctcPhone()
+        self.device_id, self.phone = device_id, MoviePhone()
 
     async def request(self, type_, timeout=60.0, **data):
         if type_ == "observe":
@@ -204,7 +204,7 @@ def free_port() -> int:
 class _FakeTask:
     def __init__(self, state="RUNNING"):
         self.state = TaskState(state)
-        self.goal = self.prompt = "book a train"
+        self.goal = self.prompt = "book movie tickets"
         self.history, self.summary, self.error = [], "", ""
 
 
@@ -269,7 +269,7 @@ async def live_regression() -> None:
     s.task_id, s.pending = "t2", Pending("ask", "t2")
     _, intent = await s._route("The capital of Australia is Canberra.", 0.9, "voice", 2000)
     check(intent == "ignored_echo" and not answered, "Zoro's own voice in the mic is ignored")
-    _, intent = await s._route("AC three tier please", 0.9, "voice", 1500, overlapped=False)
+    _, intent = await s._route("the evening show please", 0.9, "voice", 1500, overlapped=False)
     check(intent == "answer" and answered, "a real answer still gets through")
     _, intent = await s._route("hmm maybe", 0.5, "voice", 900, overlapped=True)
     check(intent == "ignored_echo", "low-confidence speech that began over Zoro's voice is ignored")
@@ -383,7 +383,7 @@ async def addressing_regression() -> None:
     s._attention_until = 0.0
     s.pending = Pending("ask", "t-x")
     task["t"], s.task_id = _FakeTask(), "t-x"
-    _, intent = await s._route("AC three tier", 0.8, "voice", 1200)
+    _, intent = await s._route("the evening show", 0.8, "voice", 1200)
     check(intent == "answer", "a pending question keeps Zoro listening (answer needs no name)")
     await s.close()
 

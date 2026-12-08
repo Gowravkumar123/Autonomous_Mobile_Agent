@@ -33,15 +33,15 @@ client and the Python brain — keep it small and stable.
 
 ```json
 { "screen": {
-  "app_package": "cris.org.in.prs.ima",
+  "app_package": "com.bt.bms",
   "activity": "ReviewActivity",
   "is_keyboard_open": false,
   "elements": [
-    { "ref": 0, "role": "EditText", "text": "", "desc": "From station",
-      "resource_id": "cris:id/from_station", "editable": true, "clickable": false,
+    { "ref": 0, "role": "EditText", "text": "", "desc": "City",
+      "resource_id": "bms:id/city", "editable": true, "clickable": false,
       "scrollable": false, "checked": null, "enabled": true, "bounds": [0,0,0,0] },
-    { "ref": 2, "role": "Button", "text": "Proceed to Pay ₹1,250",
-      "clickable": true, "resource_id": "cris:id/pay" }
+    { "ref": 2, "role": "Button", "text": "Proceed to Pay ₹500",
+      "clickable": true, "resource_id": "bms:id/pay" }
   ]
 }}
 ```
@@ -53,7 +53,7 @@ client and the Python brain — keep it small and stable.
 
 ```json
 { "type": "tap", "ref": 3, "text": null, "direction": null, "seconds": null,
-  "thought": "Search for trains", "expectation": "A train list appears" }
+  "thought": "Search for shows", "expectation": "A list of shows appears" }
 ```
 
 `type` ∈ `tap | type | scroll | swipe | back | home | open_app | wait`.

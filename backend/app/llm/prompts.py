@@ -21,7 +21,6 @@ KNOWN_APPS = {
     "com.whatsapp": "WhatsApp (messaging)",
     "org.telegram.messenger": "Telegram (messaging)",
     "com.net.pvr": "PVR Cinemas (movie tickets)",
-    "cris.org.in.prs.ima": "IRCTC Rail Connect (trains)",
     "com.android.chrome": "Chrome (browser)",
     "com.google.android.apps.messaging": "Google Messages (SMS)",
     "com.mi.android.globallauncher": "Home screen / app launcher",
@@ -36,7 +35,7 @@ INTENT_SYSTEM = (
     "Android app to use, extract concrete facts, and list ONLY the clarifying questions "
     "that are strictly required before you could begin. Reply as JSON with keys: "
     '`goal` (str), `app_hint` (str package or app name or ""), `skill` (one of: '
-    "train, food, movie, messaging, generic), `facts` (object of field->value), "
+    "food, movie, messaging, generic), `facts` (object of field->value), "
     "`clarifications` (array of objects, each `{\"question\": str, \"choices\": [str, ...]}`).\n"
     "Return clarifications ONLY for a detail whose absence makes the task impossible to even "
     "BEGIN (e.g. no recipient named for a message, no movie/food item named). Do NOT ask about "
@@ -84,8 +83,8 @@ def build_intent_user(prompt: str, tool_names: list[str] | None = None,
 LEARN_SYSTEM = (
     "You maintain an assistant's long-term memory. From the finished task below, extract at "
     "most 3 DURABLE user preferences or facts that would help with FUTURE, different tasks "
-    "(e.g. preferred seat type, preferred film language, how a contact is saved, usual train "
-    "class). Exclude one-off details of this task (today's date, this show time, this "
+    "(e.g. preferred seat type, preferred film language, how a contact is saved, usual "
+    "cinema). Exclude one-off details of this task (today's date, this show time, this "
     "order), anything already in KNOWN MEMORY, and anything sensitive (passwords, OTPs, "
     "PINs, card/ID numbers, other people's private data). Phrase each as a standalone "
     "third-person statement starting with \"User\". Reply JSON: {\"memories\": [str]} — an "
@@ -215,7 +214,7 @@ ACTION_SYSTEM = (
     "- Tap what you can see: if the contact, restaurant, dish, movie, result or button you "
     "need is already visible in the elements, tap it directly instead of asking the user. "
     "For example, to message a contact whose chat row is visible, tap that row.\n"
-    "- To find a specific item (a dish, restaurant, movie, train), use the app's SEARCH: "
+    "- To find a specific item (a dish, restaurant, movie), use the app's SEARCH: "
     "tap the search field/icon and type the query (e.g. 'biryani'). Do not scroll the feed "
     "repeatedly hoping to find it. Never type an app's own name into a search box.\n"
     "- Do NOT scroll past an actionable control. If a button or item that advances the goal "

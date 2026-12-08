@@ -39,8 +39,8 @@ from app.ws import DeviceRegistry                                     # noqa: E4
 from tests.test_flow import FakeDevice                                # noqa: E402
 
 PASS = 0
-PROMPT = ("Book two train tickets from Hyderabad to Bengaluru for tomorrow. Prefer AC 3-tier. "
-          "Compare trains, enter passenger details, stop before payment.")
+PROMPT = ("Book two movie tickets for Dune in Hyderabad for tomorrow. "
+          "Compare shows, pick seats and stop before payment.")
 
 
 def check(cond: bool, label: str) -> None:

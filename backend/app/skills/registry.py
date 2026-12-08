@@ -35,26 +35,6 @@ register(Skill(
 ))
 
 register(Skill(
-    key="train",
-    title="Train booking (IRCTC)",
-    app_packages=["cris.org.in.prs.ima"],   # IRCTC Rail Connect
-    playbook=(
-        "1. Open IRCTC Rail Connect and reach 'Book Ticket'.\n"
-        "2. Set the 'From' and 'To' stations and the journey date.\n"
-        "3. Run the search; inspect trains, timings, fare and availability.\n"
-        "4. Pick a train matching the user's class preference (e.g. AC 3 Tier / 3A) "
-        "with available seats.\n"
-        "5. Enter passenger name, age, gender and berth preference.\n"
-        "6. Review the booking summary (train, date, class, fare, passengers).\n"
-        "7. STOP at the payment screen — do not pay."
-    ),
-    approval_boundary="Pause before payment and any final booking commitment; show the "
-                      "train, date, class, passengers and total fare.",
-    success_markers=["pnr", "booking confirmed", "ticket booked", "transaction id"],
-    required_facts=["from", "to", "date"],
-))
-
-register(Skill(
     key="food",
     title="Food ordering (cheapest across apps)",
     app_packages=["in.swiggy.android", "com.application.zomato"],

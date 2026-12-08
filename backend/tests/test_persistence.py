@@ -1,7 +1,7 @@
 """
 Persistence E2E against the real Postgres in DATABASE_URL (Neon).
 
-Runs the full simulated IRCTC task with the DB attached, then simulates a backend
+Runs the full simulated movie-booking task with the DB attached, then simulates a backend
 RESTART (fresh store, hydrate from Postgres) and checks the task and its audit trail
 came back. Cleans up its own rows. Skips if DATABASE_URL is not set.
 
@@ -46,9 +46,8 @@ async def main():
     fake = FakeDevice(controller); devices.add(fake)  # type: ignore[arg-type]
     # Same prompt as test_flow: the heuristic mock LLM is wording-sensitive, and a missed
     # fact makes it ask a clarification that the fake device never answers (hangs).
-    task = Task(prompt=("Book two train tickets from Hyderabad to Bengaluru for tomorrow. "
-                        "Prefer AC 3-tier. Compare trains, enter passenger details, stop "
-                        "before payment."), device_id="sim")   # must match FakeDevice
+    task = Task(prompt=("Book two movie tickets for Dune in Hyderabad for tomorrow. "
+                        "Compare shows, pick seats and stop before payment."), device_id="sim")   # must match FakeDevice
     fake.task_id = task.id
     store.create(task)
     await asyncio.wait_for(controller.run_task(task), timeout=60)

@@ -1,5 +1,5 @@
 """
-Mock Android device — a scripted IRCTC phone.
+Mock Android device — a scripted movie-ticket phone.
 
 It connects to the backend exactly like the real Kotlin client would (same WebSocket
 protocol), serves accessibility-style screens, applies the brain's actions to a small
@@ -17,7 +17,7 @@ import json
 import httpx
 import websockets
 
-PKG = "cris.org.in.prs.ima"
+PKG = "com.bt.bms"
 
 
 def el(ref, role, text="", desc="", rid="", clickable=False, editable=False,
@@ -27,54 +27,54 @@ def el(ref, role, text="", desc="", rid="", clickable=False, editable=False,
             "checked": checked, "enabled": enabled, "bounds": [0, 0, 0, 0]}
 
 
-class IrctcPhone:
-    """A tiny scripted model of the IRCTC booking flow."""
+class MoviePhone:
+    """A tiny scripted model of a movie-ticket booking flow."""
 
     def __init__(self):
-        self.screen = "book"
-        self.fields = {"from": "", "to": "", "date": ""}
+        self.screen = "search"
+        self.fields = {"movie": "", "city": "", "date": ""}
 
     # ---- render current screen as an accessibility tree ----
     def observe(self) -> dict:
         s = self.screen
-        if s == "book":
+        if s == "search":
             els = [
-                el(0, "EditText", self.fields["from"], "From station", "cris:id/from_station", editable=True),
-                el(1, "EditText", self.fields["to"], "To station", "cris:id/to_station", editable=True),
-                el(2, "EditText", self.fields["date"], "Journey date", "cris:id/journey_date", editable=True),
-                el(3, "Button", "Search Trains", "", "cris:id/search", clickable=True),
+                el(0, "EditText", self.fields["movie"], "Search movies", "bms:id/search_movie", editable=True),
+                el(1, "EditText", self.fields["city"], "City", "bms:id/city", editable=True),
+                el(2, "EditText", self.fields["date"], "Show date", "bms:id/show_date", editable=True),
+                el(3, "Button", "Search Shows", "", "bms:id/search", clickable=True),
             ]
-            activity = "BookTicketActivity"
-        elif s == "trains":
+            activity = "MovieSearchActivity"
+        elif s == "shows":
             els = [
-                el(0, "TextView", "Shatabdi Exp 12007 · 06:00 → 16:30"),
-                el(1, "TextView", "AC 3 Tier (3A) · ₹1,250 · AVAILABLE 42", "", "cris:id/avl_3a"),
-                el(2, "Button", "Select", "Select AC 3 Tier train 12007", "cris:id/select_3a", clickable=True),
-                el(3, "TextView", "Kaveri Exp 16021 · 21:00 → 09:10"),
-                el(4, "Button", "Select", "Select AC 3 Tier train 16021", "cris:id/select_3a_2", clickable=True),
+                el(0, "TextView", "PVR Inorbit · 7:15 PM · Recliner ₹450 · 42 seats left"),
+                el(1, "TextView", "Executive ₹250 · 80 seats left", "", "bms:id/avl_exec"),
+                el(2, "Button", "Select", "Select 7:15 PM show at PVR Inorbit", "bms:id/select_1", clickable=True),
+                el(3, "TextView", "AMB Cinemas · 9:30 PM · Executive ₹300"),
+                el(4, "Button", "Select", "Select 9:30 PM show at AMB Cinemas", "bms:id/select_2", clickable=True),
             ]
-            activity = "TrainListActivity"
-        elif s == "passenger":
+            activity = "ShowListActivity"
+        elif s == "seats":
             els = [
-                el(0, "TextView", "Passenger 1: Gowrav, 28, Male (from saved list)"),
-                el(1, "CheckBox", "AC 3 Tier (3A)", "Class 3A", "cris:id/class_3a",
+                el(0, "TextView", "Best available: F7, F8 (2 seats together)"),
+                el(1, "CheckBox", "Executive", "Seat type Executive", "bms:id/type_exec",
                    clickable=True, checked=True),
-                el(2, "Button", "Continue", "Continue to review", "cris:id/continue", clickable=True),
+                el(2, "Button", "Continue", "Continue to review", "bms:id/continue", clickable=True),
             ]
-            activity = "PassengerDetailsActivity"
+            activity = "SeatLayoutActivity"
         elif s == "review":
             els = [
-                el(0, "TextView", "Shatabdi Exp 12007 · AC 3 Tier · 2 passengers"),
-                el(1, "TextView", "Total fare: ₹1,250", "", "cris:id/total"),
-                el(2, "Button", "Proceed to Pay ₹1,250", "Proceed to payment",
-                   "cris:id/pay", clickable=True),
+                el(0, "TextView", "PVR Inorbit · 7:15 PM · Executive · 2 seats (F7, F8)"),
+                el(1, "TextView", "Total: ₹500", "", "bms:id/total"),
+                el(2, "Button", "Proceed to Pay ₹500", "Proceed to payment",
+                   "bms:id/pay", clickable=True),
             ]
             activity = "ReviewActivity"
         else:  # confirmed
             els = [
-                el(0, "TextView", "Booking Confirmed!", "", "cris:id/status"),
-                el(1, "TextView", "PNR 2654318907 · Shatabdi Exp 12007", "", "cris:id/pnr"),
-                el(2, "TextView", "Transaction ID TXN99812 · ₹1,250 paid"),
+                el(0, "TextView", "Booking Confirmed!", "", "bms:id/status"),
+                el(1, "TextView", "Booking ID BMS7781234 · PVR Inorbit · F7, F8", "", "bms:id/booking_id"),
+                el(2, "TextView", "Transaction ID TXN99812 · ₹500 paid"),
             ]
             activity = "ConfirmationActivity"
         return {"screen": {"app_package": PKG, "activity": activity, "elements": els,
@@ -84,14 +84,14 @@ class IrctcPhone:
     def act(self, action: dict) -> dict:
         t = action.get("type")
         ref = action.get("ref")
-        if self.screen == "book":
+        if self.screen == "search":
             if t == "type" and ref in (0, 1, 2):
-                self.fields[{0: "from", 1: "to", 2: "date"}[ref]] = action.get("text", "")
+                self.fields[{0: "movie", 1: "city", 2: "date"}[ref]] = action.get("text", "")
             elif t == "tap" and ref == 3 and all(self.fields.values()):
-                self.screen = "trains"
-        elif self.screen == "trains" and t == "tap" and ref in (2, 4):
-            self.screen = "passenger"
-        elif self.screen == "passenger" and t == "tap" and ref == 2:
+                self.screen = "shows"
+        elif self.screen == "shows" and t == "tap" and ref in (2, 4):
+            self.screen = "seats"
+        elif self.screen == "seats" and t == "tap" and ref == 2:
             self.screen = "review"
         # On the review screen a tap on "Proceed to Pay" is intercepted by the policy
         # engine and never reaches us as an `act`; the user completes it via `handoff`.
@@ -105,7 +105,7 @@ class IrctcPhone:
 
 async def run(base_url: str, prompt: str, device_id: str):
     ws_url = base_url.replace("http", "ws", 1) + f"/ws/device/{device_id}"
-    phone = IrctcPhone()
+    phone = MoviePhone()
     async with websockets.connect(ws_url) as ws:
         print(f"[sim] connected to {ws_url}")
 
@@ -138,11 +138,10 @@ async def run(base_url: str, prompt: str, device_id: str):
             elif mtype == "ask_user":
                 questions = msg.get("questions", [])
                 print(f"[sim] >>> AGENT ASKS: {questions} <<<")
-                print("[sim] auto-answering with saved passenger details")
+                print("[sim] auto-answering with a seat preference")
                 await ws.send(json.dumps({
                     "type": "answer", "task_id": msg.get("task_id"),
-                    "facts": {"passenger": "Gowrav, 28, Male (saved IRCTC passenger)",
-                              "berth": "Lower"}}))
+                    "facts": {"seats": "2 together, middle rows"}}))
             elif mtype == "approval_request":
                 print(f"[sim] >>> APPROVAL REQUESTED: {msg.get('title')} — "
                       f"{msg.get('reason')} (amount={msg.get('amount')}) <<<")
@@ -165,9 +164,8 @@ def main():
     ap.add_argument("--url", default="http://localhost:8000")
     ap.add_argument("--device-id", default="sim-device")
     ap.add_argument("--prompt", default=(
-        "Book two train tickets from Hyderabad to Bengaluru for tomorrow. "
-        "Prefer AC 3-tier. Compare suitable trains, enter the passenger details "
-        "and stop before payment."))
+        "Book two movie tickets for Dune in Hyderabad for tomorrow. "
+        "Compare shows, pick seats and stop before payment."))
     args = ap.parse_args()
     try:
         asyncio.run(run(args.url, args.prompt, args.device_id))

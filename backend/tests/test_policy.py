@@ -69,7 +69,7 @@ def test_send_is_external_commitment():
 
 def test_normal_navigation_auto_allowed():
     pe = PolicyEngine(spend_threshold=0)
-    screen = _screen(UiElement(ref=0, role="Button", text="Search Trains", clickable=True))
+    screen = _screen(UiElement(ref=0, role="Button", text="Search Shows", clickable=True))
     action = AgentAction(type=ActionType.TAP, ref=0)
     d = pe.evaluate(action, screen)
     assert d.allow and not d.needs_approval
@@ -77,7 +77,7 @@ def test_normal_navigation_auto_allowed():
 
 def test_typing_a_city_is_reversible_prep():
     pe = PolicyEngine(spend_threshold=0)
-    screen = _screen(UiElement(ref=0, role="EditText", desc="From station", editable=True))
+    screen = _screen(UiElement(ref=0, role="EditText", desc="City", editable=True))
     action = AgentAction(type=ActionType.TYPE, ref=0, text="Hyderabad")
     d = pe.evaluate(action, screen)
     assert d.allow and d.risk_level == 2
