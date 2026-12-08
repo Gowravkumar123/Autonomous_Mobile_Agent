@@ -19,8 +19,8 @@ No API key needed — it falls back to a heuristic mock LLM. Add real models in 
 ```bash
 python -m simulator.mock_device
 ```
-Runs the full IRCTC booking against a scripted device: form fill → train select →
-passenger → **policy pause at payment** → handoff → verified by PNR.
+Runs a scripted booking flow against a simulated device: form fill → selection →
+**policy pause at payment** → handoff → verified.
 
 ## Tests
 
@@ -38,12 +38,12 @@ app/
   agent/         intent, planner, controller (the loop), state, memory, verifier
   llm/           base + groq + gemini + mock + router(fallback) + prompts
   policy/        engine.py — deterministic risk 1–4 & approval rewriting
-  skills/        base + registry (train, food, movie, messaging, generic)
+  skills/        base + registry (food, movie, messaging, generic)
   mobile/        schema.py — the device↔brain contract
   store.py       in-memory task store + event fan-out  (swap for Postgres)
   ws.py          device session (rid-correlated request/response)
   audit/         append-only JSONL audit log (secrets redacted)
-simulator/       scripted IRCTC phone
+simulator/       scripted phone (test double)
 tests/           policy + end-to-end
 ```
 

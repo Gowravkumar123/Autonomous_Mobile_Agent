@@ -2,7 +2,7 @@
 
 A personal agent that takes a natural-language instruction and completes multi-step
 tasks on an Android phone by **operating the installed apps through the accessibility
-tree** — booking train/movie tickets, ordering food at the cheapest effective price,
+tree** — booking movie tickets, ordering food at the cheapest effective price,
 sending a message, and more. It **plans, acts, observes after every step, and hands
 control back to you before any payment, OTP, or sensitive action.**
 
@@ -18,14 +18,14 @@ control back to you before any payment, OTP, or sensitive action.**
 | Python brain (FastAPI + state machine) | ✅ Runs, tested |
 | Groq (primary) → Gemini Flash (backup) → heuristic mock | ✅ Auto-fallback |
 | Generic observe→plan→act→verify loop (works on *any* app) | ✅ |
-| Skill playbooks: train (IRCTC), food+coupon compare, movie, messaging | ✅ |
+| Skill playbooks: food+coupon compare, movie, messaging | ✅ |
 | Deterministic policy / payment-pause engine | ✅ Unit-tested |
-| Device **simulator** (full IRCTC flow, no phone needed) | ✅ Runs end-to-end |
+| Device **simulator** (scripted booking flow for tests, no phone needed) | ✅ Runs end-to-end |
 | Android companion app (accessibility service + WS client) | ✅ Scaffold, builds in Android Studio |
 | Real on-device booking against live apps | ⚠️ Needs per-app tuning + a real device |
 
-**The IRCTC example runs today via the simulator** — form fill → train select →
-passenger → **policy pause at the ₹ payment screen** → handoff → verified by PNR.
+**The simulator runs a scripted booking flow end to end** — form fill → selection →
+**policy pause at the ₹ payment screen** → handoff → verified by a booking id.
 
 ---
 
@@ -70,10 +70,10 @@ backend/        Python agent brain (FastAPI + LangGraph-style controller)
     agent/      intent, planner, controller loop, state machine, memory, verifier
     llm/        provider interface + Groq, Gemini, mock, router
     policy/     deterministic risk/approval engine  ← the safety boundary
-    skills/     reusable playbooks (train, food, movie, messaging, generic)
+    skills/     reusable playbooks (food, movie, messaging, generic)
     mobile/     the device↔brain schema (the contract)
     main.py     REST + WebSocket server
-  simulator/    scripted IRCTC phone — run the demo with no hardware
+  simulator/    scripted phone — run the demo with no hardware
   tests/        policy unit tests + in-process end-to-end
 android/        Kotlin companion app (AccessibilityService controller + UI)
 ```
@@ -92,14 +92,14 @@ pip install -r requirements.txt
 # 1) run the brain
 python -m uvicorn app.main:app --port 8000
 
-# 2) in a second terminal, run the simulated phone + IRCTC task
+# 2) in a second terminal, run the simulated phone + a sample task
 cd backend
 .venv\Scripts\activate
 python -m simulator.mock_device
 ```
 
-You'll watch the agent fill the form, pick a train, reach the payment screen, **pause
-for approval**, hand off, and verify the booking by PNR.
+You'll watch the agent fill the form, make a selection, reach the payment screen, **pause
+for approval**, hand off, and verify the booking.
 
 Run the tests:
 
@@ -137,7 +137,7 @@ it stays on `mock`, so nothing breaks.
 - **Payment / OTP / PIN / biometric → user-only.** The agent pauses and hands you the phone.
 - **Send / submit / cancel / refund → explicit approval** before it happens.
 - **The agent never types OTPs, PINs, CVVs or passwords** — the policy engine blocks it.
-- **A payment screen is not proof of payment** — success needs a verified marker (PNR, order id…).
+- **A payment screen is not proof of payment** — success needs a verified marker (booking id, order id…).
 - **Emergency stop:** `POST /tasks/{id}/cancel`, or disable the Accessibility service.
 - **Audit trail:** every attempt, approval and verification is logged (`backend/audit_logs/`).
 
@@ -149,7 +149,7 @@ See blueprint sections 6 & 10 — all of it is implemented in
 ## Roadmap
 
 1. ✅ Brain + policy + simulator + Android scaffold (this milestone)
-2. Real-device IRCTC run; tune the tree serializer against the live app
+2. Tune the tree serializer against live apps on a real device
 3. Harden food "cheapest across apps" multi-app comparison
 4. Postgres persistence, WebSocket dashboard, richer recovery
 5. More skills, regression tests per app version
