@@ -272,6 +272,19 @@ async def agent_tests():
     check(t.state == TaskState.COMPLETED and len(asked) == 1
           and sum(h.startswith("call ") for h in t.history) == RESEARCH_HARD,
           f"endless searching stops at {RESEARCH_HARD} calls and answers from the notes")
+    # Live: an unreadable page re-requested 4x -> "check the screen" question to the user.
+    asked.clear()
+    c, store = make([tool("local.get_weather", city="Pune"), tool("local.broken"),
+                     tool("local.broken"), tool("local.broken"), tool("local.broken"),
+                     tool("local.broken")])
+    c.llm.complete = fake_complete                           # type: ignore[assignment]
+    t = await run(c, store, Task(prompt="research", executor="api", owner="admin",
+                                 goal="research", skill="generic"))
+    broken = [r for r in t.tool_results if r["tool"] == "local.broken"]
+    check(len(broken) == 1 and "ALREADY TRIED" in broken[0]["text"],
+          "a failed lookup asked again isn't re-run: 'already tried — use another source'")
+    check(t.state == TaskState.COMPLETED and len(asked) == 1,
+          "research stuck in a loop answers from its notes (no 'check the screen' question)")
 
     # 6. pre-authorized: risk-3 write runs without asking; risk-4 payment still asks
     c, store = make([tool("local.create_note", title="pre", body="auth"),

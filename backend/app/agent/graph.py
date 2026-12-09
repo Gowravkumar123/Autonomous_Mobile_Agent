@@ -385,6 +385,15 @@ def build_react_graph(controller):
         mark = len(task.history) + len(task.tool_results) + len(task.facts)
         stall = state.get("stall", 0) + 1 if mark == state.get("progress_mark", -1) else 0
         updates["progress_mark"], updates["stall"] = mark, stall
+        looping = len(task.history) >= 4 and len(set(task.history[-4:])) == 1
+        from .controller import research_calls
+        if (looping or stall >= STALL_LIMIT) and research_calls(task) \
+                and await c.research_answer(task):
+            # Live (IPO research): it re-fetched an unreadable page 4 times, then asked the
+            # user to "check the screen" — research has no screen. Answer from the notes.
+            task.log("note", "research stuck — answered from what was gathered")
+            updates["status"] = "done"
+            return updates
         if stall >= STALL_LIMIT:
             # Live: the app showed the goal text + "(clarification_answer=...)" as the
             # RESULT, which read like the task had done something. Say what happened.
@@ -406,7 +415,7 @@ def build_react_graph(controller):
             return updates
 
         # --- loop guard: same action repeated with no progress ---
-        if len(task.history) >= 4 and len(set(task.history[-4:])) == 1:
+        if looping:
             task.summary = ("[UNVERIFIED] I stopped: I repeated the same step "
                             f"({task.history[-1][:80]}) without visible progress. Please "
                             "check the screen.")

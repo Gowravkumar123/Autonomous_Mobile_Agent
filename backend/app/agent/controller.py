@@ -781,12 +781,19 @@ class AgentController:
             key = _call_key(name, args)
             for i in range(len(task.tool_results) - 1, -1, -1):
                 r = task.tool_results[i]
-                if r.get("ok") and _call_key(r.get("tool", ""), r.get("args") or {}) == key:
-                    prev = task.tool_results.pop(i)
-                    return record(True, "[ALREADY FETCHED earlier in this task — same content, "
-                                        "not fetched again; use it, don't request it again] "
-                                  + str(prev.get("text", "")).split("again] ", 1)[-1],
-                                  cached=True)
+                if _call_key(r.get("tool", ""), r.get("args") or {}) != key:
+                    continue
+                prev = task.tool_results.pop(i)
+                body = str(prev.get("text", "")).split("again] ", 1)[-1]
+                if not prev.get("ok"):
+                    # Live: an unreadable page was requested 4 more times. A failed read
+                    # fails the same way again — move on.
+                    return record(False, "[ALREADY TRIED in this task and it failed — don't "
+                                         "retry it; use a different source or answer] " + body,
+                                  cached=True, error="repeat of a failed call")
+                return record(True, "[ALREADY FETCHED earlier in this task — same content, "
+                                    "not fetched again; use it, don't request it again] " + body,
+                              cached=True)
 
         if spec is None and name.startswith(("canva.", "pc.")) and \
                 name in {x["name"] for x in await self._device_tools(task)}:

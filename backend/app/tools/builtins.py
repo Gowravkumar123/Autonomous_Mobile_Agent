@@ -128,6 +128,13 @@ async def web_fetch(args: dict, *, allow_private: bool = False) -> ToolResult:
     t0 = time.monotonic()
     url, title, text = await fetch_text(args["url"], int(args.get("max_chars") or 6000),
                                         allow_private)
+    body = text.replace(title, "", 1).strip() if title else text.strip()
+    if len(body) < 200:
+        # Live (ticker.finology.in): only the page title came back — the article is drawn
+        # by script or hidden behind a bot check. Reported as "ok", the model kept
+        # re-fetching it hoping for more. Say plainly that it can't be read.
+        raise ToolError("the page has no readable text (it is loaded by script or blocked) "
+                        "— use a different source")
     return ToolResult(True, f"{title}\n{url}\n\n{text}".strip(),
                       {"url": url, "title": title}, elapsed_s=time.monotonic() - t0)
 
