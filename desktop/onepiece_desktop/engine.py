@@ -250,6 +250,45 @@ class Engine:
         self._save_cfg()
         await self._start_agent()
 
+    async def login(self, server: str, username: str, password: str) -> None:
+        """Owner sign-in. The password goes to the server once and is never stored here —
+        only the session token the server returns (it expires; Sign out revokes it)."""
+        import httpx
+
+        from .__main__ import default_device_id
+        server = server.strip().rstrip("/")
+        device_id = self.cfg.get("device_id") or default_device_id()
+        async with httpx.AsyncClient(timeout=20) as c:
+            r = await c.post(server + "/v1/auth/login",
+                             json={"username": username.strip(), "password": password,
+                                   "device_id": device_id})
+        if r.status_code != 200:
+            try:
+                detail = r.json().get("detail", r.text)
+            except ValueError:
+                detail = r.text
+            raise RuntimeError(f"sign-in failed: {detail}")
+        self.cfg.update({"server": server, "device_id": device_id, "token": r.json()["token"],
+                         "username": username.strip()})
+        self._save_cfg()
+        await self._start_agent()
+
+    async def logout(self) -> None:
+        """Sign out: the server revokes this PC's token, and it's deleted here."""
+        if self.cfg.get("token") and self.cfg.get("server"):
+            try:
+                await self._api("POST", "/v1/auth/logout")
+            except Exception as e:                      # offline: still forget it locally
+                log.warning("sign-out request failed: %s", e)
+        await self._voice_stop()
+        if self.agent is not None:
+            await self.agent.close()
+            if self._agent_task:
+                self._agent_task.cancel()
+            self.agent = None
+        self.cfg.pop("token", None)
+        self._save_cfg()
+
     # ------------------------------------------------------------------ #
     # lifecycle
     # ------------------------------------------------------------------ #
@@ -548,6 +587,13 @@ class Engine:
         t = m.get("type")
         if t == "pair":
             await self.pair(m.get("server", ""), m.get("code", ""))
+            await self.emit(self.hello())
+        elif t == "login":
+            await self.login(m.get("server", ""), str(m.get("username", "")),
+                             str(m.get("password", "")))
+            await self.emit(self.hello())
+        elif t == "logout":
+            await self.logout()
             await self.emit(self.hello())
         elif t == "start_task":
             await self.converse(str(m.get("prompt", "")).strip())

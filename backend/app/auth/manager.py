@@ -34,8 +34,44 @@ PAIR_LOCK_FAILS = 20           # failed attempts (any code) ...
 PAIR_LOCK_WINDOW_S = 600       # ... within this window locks pairing
 
 
+LOGIN_LOCK_FAILS = 10          # failed sign-ins ...
+LOGIN_LOCK_WINDOW_S = 900      # ... within 15 minutes lock sign-in for the rest of it
+
+
 class AuthError(Exception):
     pass
+
+
+# --------------------------------------------------------------------------- #
+# Owner password (scrypt; only the hash is ever stored)
+# --------------------------------------------------------------------------- #
+_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 15, 8, 1
+
+
+def hash_password(password: str) -> str:
+    """'scrypt:N:r:p:<salt>:<hash>' (base64url) — safe to keep in .env."""
+    import base64
+    import hashlib
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(password.encode(), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P,
+                        maxmem=64 * 1024 * 1024, dklen=32)
+    b = lambda x: base64.urlsafe_b64encode(x).decode().rstrip("=")   # noqa: E731
+    return f"scrypt:{_SCRYPT_N}:{_SCRYPT_R}:{_SCRYPT_P}:{b(salt)}:{b(dk)}"
+
+
+def check_password(password: str, stored: str) -> bool:
+    import base64
+    import hashlib
+    try:
+        kind, n, r, p, salt, want = stored.strip().split(":")
+        if kind != "scrypt":
+            return False
+        unb = lambda s: base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))   # noqa: E731
+        dk = hashlib.scrypt(password.encode(), salt=unb(salt), n=int(n), r=int(r), p=int(p),
+                            maxmem=64 * 1024 * 1024, dklen=32)
+        return hmac.compare_digest(dk, unb(want))
+    except (ValueError, TypeError):
+        return False
 
 
 @dataclass(frozen=True)
@@ -133,8 +169,8 @@ class AuthManager:
         except Exception as e:
             log.warning("auth: could not load devices: %s", e)
 
-    async def _register(self, device_id: str) -> str:
-        token, jti = self._issue(device_id, "device")
+    async def _register(self, device_id: str, days: int | None = None) -> str:
+        token, jti = self._issue(device_id, "device", days)
         self._devices[device_id] = _Device(device_id, jti)
         if self.registry_authoritative:
             await self.db.upsert_device(device_id, jti)   # replaces (invalidates) any old token
@@ -199,4 +235,38 @@ class AuthManager:
             raise AuthError("invalid or expired pairing code")
         token = await self._register(device_id)
         log.info("auth: paired device %s", device_id)
+        return token
+
+    # ------------------------------------------------------------------ #
+    # owner sign-in (username + password -> a session token for this device)
+    # ------------------------------------------------------------------ #
+    async def login(self, username: str, password: str, device_id: str, *,
+                    owner_username: str, owner_password_hash: str,
+                    session_days: int = 30) -> str:
+        """Sign the owner in on a device. Same token as pairing (bound to the device, can be
+        revoked), but it expires after `session_days`. 10 failures in 15 min lock sign-in."""
+        import asyncio
+        if not self.enabled:
+            raise AuthError("auth disabled")
+        if not (owner_username and owner_password_hash):
+            raise AuthError("sign-in is not set up on the server "
+                            "(python -m app.auth.cli set-password <username>)")
+        if await self.kv.get_int("login:fails") >= LOGIN_LOCK_FAILS:
+            raise AuthError("too many failed sign-in attempts — try again in 15 minutes")
+        device_id = (device_id or "").strip()
+        if not device_id or len(device_id) > 80 or \
+                device_id.startswith(("browser-", "api-")) or device_id == "admin":
+            raise AuthError("invalid device id")
+        # Always run the (slow) hash check, so a wrong username takes as long as a wrong
+        # password — no hint about which one was wrong.
+        ok_pw = await asyncio.get_running_loop().run_in_executor(
+            None, check_password, password or "", owner_password_hash)
+        ok_user = hmac.compare_digest((username or "").strip().lower().encode(),
+                                      owner_username.strip().lower().encode())
+        if not (ok_pw and ok_user):
+            await self.kv.incr("login:fails", LOGIN_LOCK_WINDOW_S)
+            log.warning("auth: failed sign-in for device %s", device_id)
+            raise AuthError("wrong username or password")
+        token = await self._register(device_id, days=session_days)
+        log.info("auth: owner signed in on %s", device_id)
         return token

@@ -6,6 +6,7 @@ Auth CLI — run on the server (reads AUTH_SECRET / DATABASE_URL from backend/.e
   python -m app.auth.cli device-token <id>    # issue a device token without pairing
   python -m app.auth.cli devices              # list paired devices
   python -m app.auth.cli revoke <id>          # revoke a device
+  python -m app.auth.cli set-password <user>  # owner sign-in for the apps (prints .env lines)
 
 Note: device-token/revoke write the registry in Postgres; a running server picks the
 change up on its next restart (pair via the API for an immediate effect).
@@ -39,6 +40,22 @@ async def main(argv: list[str]) -> int:
     cmd = argv[0]
     if cmd == "new-secret":
         print(secrets.token_urlsafe(48))
+        return 0
+    if cmd == "set-password" and len(argv) > 1:
+        import getpass
+        from .manager import hash_password
+        pw = getpass.getpass("New password (min 10 characters): ")
+        if len(pw) < 10:
+            print("Too short — use at least 10 characters.", file=sys.stderr)
+            return 2
+        if getpass.getpass("Repeat it: ") != pw:
+            print("The passwords don't match.", file=sys.stderr)
+            return 2
+        print("
+Add these two lines to backend/.env, then restart the server:
+")
+        print(f"OWNER_USERNAME={argv[1].strip()}")
+        print(f"OWNER_PASSWORD_HASH={hash_password(pw)}")
         return 0
     mgr = await _manager()
     if not mgr.enabled:

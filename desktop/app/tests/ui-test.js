@@ -26,7 +26,14 @@ function check(cond, label) {
   try {
     // ---- pairing ----
     await page.waitForSelector('#pairView:not(.hidden)', { timeout: 30000 });
-    check(true, 'app starts on the pairing screen (fresh install)');
+    check(true, 'app starts on the sign-in screen (fresh install)');
+    await page.fill('#pairServer', SERVER);
+    await page.click('#pairBtn');
+    check((await page.textContent('#pairError')).includes('username and password'),
+          'sign-in form asks for username and password');
+    await page.click('#useCodeBtn');
+    check(!(await page.isVisible('#loginPass')) && await page.isVisible('#pairCode'),
+          '"Use a pairing code instead" switches the form');
     await page.fill('#pairCode', '12');
     await page.fill('#pairServer', SERVER);
     await page.click('#pairBtn');

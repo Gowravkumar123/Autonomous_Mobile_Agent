@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 from fastapi import (Depends, FastAPI, File, HTTPException, Request, Response, UploadFile,
                      WebSocket, WebSocketDisconnect)
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .agent.controller import AgentController
 from .agent.memory import MemoryManager
@@ -274,6 +274,38 @@ async def health(request: Request):
 class PairRequest(BaseModel):
     code: str
     device_id: str
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(max_length=100)
+    password: str = Field(max_length=200)
+    device_id: str = Field(max_length=80)
+
+
+@app.post("/v1/auth/login")
+async def login(body: LoginRequest):
+    """The app's sign-in: owner username + password -> this device's session token."""
+    s = get_settings()
+    try:
+        token = await app.state.auth.login(
+            body.username, body.password, body.device_id,
+            owner_username=s.owner_username, owner_password_hash=s.owner_password_hash,
+            session_days=s.login_session_days)
+    except AuthError as e:
+        msg = str(e)
+        status = 429 if "too many" in msg else 503 if "not set up" in msg else 401
+        raise HTTPException(status, msg)
+    return {"device_id": body.device_id.strip(), "token": token,
+            "expires_in": s.login_session_days * 86400}
+
+
+@app.post("/v1/auth/logout")
+async def logout(p: Principal = Depends(principal)):
+    """Sign out: this device's token stops working immediately."""
+    if p.scope != "device":
+        raise HTTPException(400, "only a signed-in device can sign out")
+    await app.state.auth.revoke(p.sub)
+    return {"ok": True}
 
 
 @app.post("/v1/devices/pair")

@@ -22,11 +22,16 @@
 <!-- Pairing -->
 <section id="pairView" class="center hidden">
   <div class="card pair">
-    <h1>Connect Zoro to your server</h1>
-    <p class="muted">Get a 6-digit pairing code from your OnePiece server (an admin starts pairing).</p>
+    <h1>Sign in to Zoro</h1>
+    <p class="muted" id="pairHint">Sign in with the owner account set up on your server.</p>
     <label>Server address<input id="pairServer" placeholder="http://your-server:8033" autocomplete="off"></label>
-    <label>Pairing code<input id="pairCode" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="off"></label>
-    <button class="primary" id="pairBtn">Connect</button>
+    <div id="loginFields">
+      <label>Username<input id="loginUser" autocomplete="username" maxlength="100"></label>
+      <label>Password<input id="loginPass" type="password" autocomplete="current-password" maxlength="200"></label>
+    </div>
+    <label id="codeField" class="hidden">Pairing code<input id="pairCode" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="off"></label>
+    <button class="primary" id="pairBtn">Sign in</button>
+    <button class="ghost" id="useCodeBtn" type="button">Use a pairing code instead</button>
     <p class="error" id="pairError"></p>
   </div>
 </section>
@@ -66,7 +71,7 @@
   <section>
     <h3>Connection</h3>
     <p class="muted" id="connInfo"></p>
-    <button class="ghost" id="repairBtn">Pair with another server</button>
+    <button class="ghost" id="logoutBtn">Sign out</button>
   </section>
   <section>
     <h3>Chrome profile</h3>

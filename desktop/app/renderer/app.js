@@ -132,7 +132,13 @@
     switch (ev.type) {
       case 'hello': return onHello(ev);
       case 'server':
-        if (ev.auth_rejected) setStatus('bad', 'Server rejected this PC — pair again');
+        if (ev.auth_rejected) {
+          // Session expired or signed out elsewhere: back to the sign-in screen.
+          setStatus('bad', 'Signed out — please sign in again');
+          $('mainView').classList.add('hidden');
+          $('pairView').classList.remove('hidden');
+          $('pairBtn').disabled = false;
+        }
         else setStatus(ev.connected ? 'ok' : 'warn', ev.connected ? 'Connected' : 'Connecting to server…');
         return;
       case 'task': return onTask(ev);
@@ -179,9 +185,9 @@
     if (h.paired) send({ type: 'voiceprint_status' });
     $('pairView').classList.toggle('hidden', h.paired);
     $('mainView').classList.toggle('hidden', !h.paired);
-    if (!h.paired) { setStatus('warn', 'Not paired'); $('pairServer').value = h.server || ''; }
+    if (!h.paired) { setStatus('warn', 'Signed out'); $('pairServer').value = h.server || ''; $('pairBtn').disabled = false; }
     else setStatus(h.connected ? 'ok' : 'warn', h.connected ? 'Connected' : 'Connecting to server…');
-    $('connInfo').textContent = h.paired ? `${h.device_id} → ${h.server}` : 'Not paired';
+    $('connInfo').textContent = h.paired ? `${h.device_id} → ${h.server}` : 'Signed out';
     renderPerms(h.permissions || []);
     $('killState').textContent = h.kill_switch ? `Kill switch ON: ${h.kill_switch}` : 'Kill switch off';
     if (h.kill_switch) setStatus('bad', 'Kill switch on — reset in Settings');
@@ -437,14 +443,36 @@
     $('prompt').value = b.textContent; $('prompt').focus();
   }));
   $('stopBtn').addEventListener('click', () => { send({ type: 'stop' }); addStep('Stop', 'requested by you'); });
-  $('pairBtn').addEventListener('click', () => {
+  let useCode = false;
+  $('useCodeBtn').addEventListener('click', () => {
+    useCode = !useCode;
+    $('loginFields').classList.toggle('hidden', useCode);
+    $('codeField').classList.toggle('hidden', !useCode);
+    $('pairBtn').textContent = useCode ? 'Connect' : 'Sign in';
+    $('useCodeBtn').textContent = useCode ? 'Sign in with username and password' : 'Use a pairing code instead';
+    $('pairHint').textContent = useCode ? 'Get a 6-digit pairing code from your server (an admin starts pairing).'
+                                        : 'Sign in with the owner account set up on your server.';
     $('pairError').textContent = '';
-    const server = $('pairServer').value.trim(), code = $('pairCode').value.trim();
-    if (!/^https?:\/\//.test(server)) { $('pairError').textContent = 'Enter the server address, e.g. http://host:8033'; return; }
-    if (!/^\d{6}$/.test(code)) { $('pairError').textContent = 'The pairing code has 6 digits.'; return; }
-    $('pairBtn').disabled = true;
-    send({ type: 'pair', server, code });
   });
+  function submitLogin() {
+    $('pairError').textContent = '';
+    const server = $('pairServer').value.trim();
+    if (!/^https?:\/\//.test(server)) { $('pairError').textContent = 'Enter the server address, e.g. http://host:8033'; return; }
+    if (useCode) {
+      const code = $('pairCode').value.trim();
+      if (!/^\d{6}$/.test(code)) { $('pairError').textContent = 'The pairing code has 6 digits.'; return; }
+      $('pairBtn').disabled = true;
+      send({ type: 'pair', server, code });
+      return;
+    }
+    const username = $('loginUser').value.trim(), password = $('loginPass').value;
+    if (!username || !password) { $('pairError').textContent = 'Enter your username and password.'; return; }
+    $('pairBtn').disabled = true;
+    send({ type: 'login', server, username, password });
+    $('loginPass').value = '';               // never kept in the page
+  }
+  $('pairBtn').addEventListener('click', submitLogin);
+  $('loginPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitLogin(); });
   $('settingsBtn').addEventListener('click', () => {
     $('drawer').classList.remove('hidden');
     send({ type: 'permissions_list' });
@@ -461,10 +489,9 @@
     send({ type: 'zoro_desktop', show: $('watchBtn').textContent === 'Watch' }));
   $('canvaDisconnect').addEventListener('click', () => send({ type: 'canva_disconnect' }));
   $('resetKillBtn').addEventListener('click', () => send({ type: 'reset_kill' }));
-  $('repairBtn').addEventListener('click', () => {
+  $('logoutBtn').addEventListener('click', () => {
     $('drawer').classList.add('hidden');
-    $('mainView').classList.add('hidden');
-    $('pairView').classList.remove('hidden');
+    send({ type: 'logout' });                // the engine revokes the token, then says hello
   });
 
   connect();

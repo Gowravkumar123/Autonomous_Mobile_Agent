@@ -19,6 +19,7 @@ import re
 import socket
 import time
 import urllib.parse as up
+from html.parser import HTMLParser
 
 import httpx
 
@@ -52,24 +53,82 @@ async def _assert_public(url: str, allow_private: bool = False) -> None:
             raise ToolError(f"refusing to fetch a non-public address ({u.hostname} -> {ip})")
 
 
+_SKIP_TAGS = {"script", "style", "noscript", "svg", "template",
+              # page chrome — live (chittorgarh IPO page): the first 3000 chars were all
+              # site menus, so the model never saw the price band and made it up
+              "nav", "header", "footer", "aside", "form", "select", "button"}
+_BLOCK_TAGS = {"p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section",
+               "article", "main", "ul", "ol", "table", "br", "dd", "dt", "blockquote", "pre"}
+_VOID_TAGS = {"br", "img", "hr", "input", "meta", "link", "area", "base", "col", "embed",
+              "source", "track", "wbr", "param"}
+
+
+class _TextParser(HTMLParser):
+    """Linear-time HTML -> text (a hostile page can't make it backtrack: the old regexes
+    took ~20 s on 160 KB of unclosed <script>/<main> tags and blocked the event loop)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.title: list[str] = []
+        self.all: list[str] = []
+        self.main: list[str] = []        # text inside <main>/<article> (the content)
+        self._skip = 0                   # depth inside skipped elements
+        self._main = 0                   # depth inside main/article
+        self._in_title = False
+
+    def _out(self, s: str) -> None:
+        self.all.append(s)
+        if self._main:
+            self.main.append(s)
+
+    def handle_starttag(self, tag, attrs):
+        if tag in _SKIP_TAGS:
+            self._skip += 1
+        elif tag == "title":
+            self._in_title = True
+        elif tag in ("main", "article") and not self._skip:
+            self._main += 1
+        if not self._skip:
+            self._out("\n" if tag in _BLOCK_TAGS else " ")   # inline tags still split words
+
+    def handle_startendtag(self, tag, attrs):
+        if tag in _BLOCK_TAGS and not self._skip:
+            self._out("\n")
+
+    def handle_endtag(self, tag):
+        if tag in _SKIP_TAGS:
+            self._skip = max(0, self._skip - 1)
+            return
+        if tag == "title":
+            self._in_title = False
+        elif tag in ("main", "article") and self._main:
+            self._main -= 1
+        if self._skip:
+            return
+        if tag in ("td", "th"):
+            self._out(" | ")             # table rows stay on one line: "Price Band | ₹400"
+        elif tag in _BLOCK_TAGS:
+            self._out("\n")
+        else:
+            self._out(" ")
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title.append(data)
+        elif not self._skip:
+            self._out(data)
+
+
 def _html_to_text(doc: str) -> tuple[str, str]:
-    title = ""
-    m = re.search(r"<title[^>]*>(.*?)</title>", doc, re.S | re.I)
-    if m:
-        title = html.unescape(re.sub(r"\s+", " ", m.group(1))).strip()
-    doc = re.sub(r"(?is)<(script|style|noscript|svg|template)[^>]*>.*?</\1>", " ", doc)
-    # Live (chittorgarh IPO page): the first 3000 chars were all site menus, so the model
-    # never saw the price band / issue size and made them up. Drop page chrome, prefer the
-    # main content, and keep table rows on one line ("Price Band | ₹400 to ₹422").
-    doc = re.sub(r"(?is)<(nav|header|footer|aside|form|select|button)\b[^>]*>.*?</\1>", " ", doc)
-    mains = [m.group(2) for m in re.finditer(r"(?is)<(main|article)\b[^>]*>(.*)</\1>", doc)]
-    if mains:
-        best = max(mains, key=len)
-        if len(re.sub(r"<[^>]+>|\s+", "", best)) > 400:
-            doc = best
-    doc = re.sub(r"(?i)</t[dh]>", " | ", doc)
-    doc = re.sub(r"(?i)<br\s*/?>|</(p|div|li|h[1-6]|tr|section|article|ul|ol|table)>", "\n", doc)
-    text = html.unescape(re.sub(r"<[^>]+>", " ", doc))
+    p = _TextParser()
+    try:
+        p.feed(doc)
+        p.close()
+    except Exception:                    # malformed markup: keep what was parsed
+        pass
+    title = re.sub(r"\s+", " ", "".join(p.title)).strip()
+    main = "".join(p.main)
+    text = main if len(re.sub(r"\s+", "", main)) > 400 else "".join(p.all)
     text = re.sub(r"[ \t\r\f\v]+", " ", text)
     lines = [ln.strip(" |") for ln in text.split("\n")]
     lines = [ln for ln in lines if ln]
@@ -117,7 +176,9 @@ async def fetch_text(url: str, max_chars: int = 6000, allow_private: bool = Fals
                 body = b"".join(chunks).decode(r.encoding or "utf-8", errors="replace")
                 ctype = r.headers.get("content-type", "")
             if "html" in ctype or body.lstrip().startswith("<"):
-                title, text = _html_to_text(body)
+                # Off the event loop: parsing a big page must not stall other users.
+                title, text = await asyncio.get_running_loop().run_in_executor(
+                    None, _html_to_text, body)
             else:
                 title, text = "", body
             return url, title, text[:max_chars]

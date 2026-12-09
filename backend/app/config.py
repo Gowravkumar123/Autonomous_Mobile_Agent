@@ -105,6 +105,11 @@ class Settings(BaseSettings):
     # `python -m app.auth.cli new-secret`.
     auth_secret: str = ""
     auth_token_days: int = 365
+    # Owner sign-in (the app's login screen). Set both with
+    # `python -m app.auth.cli set-password <username>`; the hash is scrypt, never the password.
+    owner_username: str = ""
+    owner_password_hash: str = ""
+    login_session_days: int = 30          # a signed-in app must sign in again after this
 
     # Browser executor (Playwright). Needs `pip install playwright` and
     # `playwright install --with-deps chromium` on the server; absent = mobile only.
