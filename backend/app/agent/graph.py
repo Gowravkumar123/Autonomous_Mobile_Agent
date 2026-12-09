@@ -57,7 +57,7 @@ from .verifier import is_success
 
 log = logging.getLogger("agent.graph")
 
-MAX_STEPS = 60                 # hard cap on ReAct cycles per task (40 cut off real multi-step design work; loop/stall/no-progress guards still stop a spinning task early)
+MAX_STEPS = 60                # hard cap on ReAct cycles per task (40 cut off real multi-step design work; loop/stall/no-progress guards still stop a spinning task early)
 MAX_REACT_ATTEMPTS = 4         # reflection re-loop cap (ReAct self-correction)
 MAX_QUESTIONS = 3              # clarifying questions per task (breaks ask-loops)
 MAX_SKIPPED_CONFIRMS = 2       # after this, a go/no-go question goes to the user for real
@@ -506,6 +506,10 @@ def build_react_graph(controller):
 
         # ---- tool call (built-in or MCP) — no device involved ----
         if action.type == ActionType.CALL_TOOL:
+            from .controller import RESEARCH_HARD, research_calls
+            # Research that keeps searching past its budget: answer from what it has.
+            if research_calls(task) >= RESEARCH_HARD and await c.research_answer(task):
+                return {"status": "done"}
             return await c.run_tool(task, action, screen, state)
 
         # ---- terminal / control tools ----
@@ -522,6 +526,25 @@ def build_react_graph(controller):
                     "that text is already on screen, it may belong to an EXISTING design/file "
                     "of the user — not new work. Make sure it is in the item YOU created in "
                     "this task (type it there), then report done.")}
+            from .controller import research_calls
+            web = [r for r in task.tool_results
+                   if r.get("ok") and str(r.get("tool", "")).startswith("web.")]
+            if research_calls(task) and web:
+                read = any(r.get("tool") == "web.fetch" for r in web)
+                pushed = any(e.kind == "note" and e.detail.startswith("research: read pages")
+                             for e in task.events)
+                if not read and not pushed:
+                    # Live: one search, then a full IPO "analysis" with every figure made up
+                    # — search results are only titles. Read the pages first (once).
+                    task.log("note", "research: read pages before answering")
+                    return {"status": "run", "pending_validate": False, "next_feedback": (
+                        "NOT DONE YET: you only have search-result titles, not facts. "
+                        "web.fetch the 2-3 most relevant result pages first, then answer.")}
+                # Live: `done` said "I will now analyze the information…" (a promise), or
+                # invented figures (₹1,200 Cr issue, 1,000-share lot) no page contained.
+                # The notes-only writer sticks to what was actually fetched.
+                if await c.research_answer(task):
+                    return {"status": "done"}
             task.reported_done = True
             if task.executor == "api":
                 # Verified only by a real runtime result: at least one successful tool call.
@@ -549,6 +572,11 @@ def build_react_graph(controller):
                            "model reported done" + ("" if verified else " (unverified — please confirm)"))
             return {"status": "done" if verified else "waiting"}
         if action.type == ActionType.FAIL:
+            from .controller import research_calls
+            # Live: 25 good searches/fetches, then "Unable to proceed". Research that has
+            # results answers from them instead of failing.
+            if research_calls(task) and await c.research_answer(task):
+                return {"status": "done"}
             task.error = action.text or action.thought
             task.set_state(TaskState.FAILED, task.error or "agent could not proceed")
             return {"status": "failed"}

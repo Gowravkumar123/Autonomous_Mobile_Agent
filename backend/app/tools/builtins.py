@@ -58,11 +58,41 @@ def _html_to_text(doc: str) -> tuple[str, str]:
     if m:
         title = html.unescape(re.sub(r"\s+", " ", m.group(1))).strip()
     doc = re.sub(r"(?is)<(script|style|noscript|svg|template)[^>]*>.*?</\1>", " ", doc)
-    doc = re.sub(r"(?i)<br\s*/?>|</(p|div|li|h[1-6]|tr|section|article)>", "\n", doc)
+    # Live (chittorgarh IPO page): the first 3000 chars were all site menus, so the model
+    # never saw the price band / issue size and made them up. Drop page chrome, prefer the
+    # main content, and keep table rows on one line ("Price Band | ₹400 to ₹422").
+    doc = re.sub(r"(?is)<(nav|header|footer|aside|form|select|button)\b[^>]*>.*?</\1>", " ", doc)
+    mains = [m.group(2) for m in re.finditer(r"(?is)<(main|article)\b[^>]*>(.*)</\1>", doc)]
+    if mains:
+        best = max(mains, key=len)
+        if len(re.sub(r"<[^>]+>|\s+", "", best)) > 400:
+            doc = best
+    doc = re.sub(r"(?i)</t[dh]>", " | ", doc)
+    doc = re.sub(r"(?i)<br\s*/?>|</(p|div|li|h[1-6]|tr|section|article|ul|ol|table)>", "\n", doc)
     text = html.unescape(re.sub(r"<[^>]+>", " ", doc))
     text = re.sub(r"[ \t\r\f\v]+", " ", text)
-    text = re.sub(r"\n\s*\n+", "\n", text).strip()
-    return title, text
+    lines = [ln.strip(" |") for ln in text.split("\n")]
+    lines = [ln for ln in lines if ln]
+    return title, "\n".join(_drop_menus(lines))
+
+
+def _drop_menus(lines: list[str]) -> list[str]:
+    """Remove runs of 5+ short, number-free lines — navigation menus and link lists
+    ('IPO Dashboard', 'Current IPOs', ...). Real content has sentences or numbers."""
+    def short(ln: str) -> bool:
+        return len(ln.split()) <= 4 and not re.search(r"\d", ln)
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        j = i
+        while j < len(lines) and short(lines[j]):
+            j += 1
+        if j - i >= 5:
+            i = j                                   # a menu: skip the whole run
+            continue
+        out.extend(lines[i:j] if j > i else [lines[i]])
+        i = j if j > i else i + 1
+    return out
 
 
 async def fetch_text(url: str, max_chars: int = 6000, allow_private: bool = False,

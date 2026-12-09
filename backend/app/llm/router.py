@@ -47,14 +47,23 @@ class LLMRouter(LLMProvider):
     async def _run(self, chain: list[LLMProvider], system: str, user: str, **kw) -> str:
         last: Exception | None = None
         effort = kw.pop("reasoning_effort", None)
+        # real_only: never answer with the heuristic mock when a real model is configured
+        # (live: one Groq json_validate_failed made the MOCK pick the agent's next step —
+        # "No actionable control found" -> ask_user, and the research task hung).
+        if kw.pop("real_only", False) and any(not isinstance(p, MockProvider) for p in chain):
+            chain = [p for p in chain if not isinstance(p, MockProvider)]
         for provider in chain:
-            try:
-                if effort and isinstance(provider, GroqProvider):
-                    return await provider.complete(system, user, reasoning_effort=effort, **kw)
-                return await provider.complete(system, user, **kw)
-            except LLMError as e:
-                last = e
-                log.warning("provider %s failed, falling back: %s", provider.name, e)
+            # A real model gets one retry: its failures are mostly transient (a malformed
+            # JSON generation, a 5xx, a timeout) and the next sample is usually fine.
+            for attempt in range(1 if isinstance(provider, MockProvider) else 2):
+                try:
+                    if effort and isinstance(provider, GroqProvider):
+                        return await provider.complete(system, user, reasoning_effort=effort, **kw)
+                    return await provider.complete(system, user, **kw)
+                except LLMError as e:
+                    last = e
+                    log.warning("provider %s failed (attempt %d): %s", provider.name,
+                                attempt + 1, e)
         raise LLMError(f"All providers failed: {last}")
 
     async def complete(self, system: str, user: str, **kw) -> str:

@@ -245,6 +245,34 @@ async def agent_tests():
     check(t.state == TaskState.WAITING_FOR_USER and "[UNVERIFIED]" in t.summary,
           "'done' with no runtime result is NOT trusted")
 
+    # 5b. research (live IPO task: chittorgarh fetched 7x, 25 calls, then "Unable to
+    # proceed"): a repeat read-only call isn't run again, and 'fail' with results answers.
+    async def fake_complete(system, user, **kw):
+        asked.append(user)
+        return "Hyderabad: 31°C and sunny (local.get_weather)."
+    asked: list[str] = []
+    c, store = make([tool("local.get_weather", city="Hyderabad"),
+                     tool("local.get_weather", city="hyderabad "),
+                     AgentAction(type=ActionType.FAIL, text="Unable to proceed: need more")])
+    c.llm.complete = fake_complete                           # type: ignore[assignment]
+    t = await run(c, store, Task(prompt="research the weather", executor="api", owner="admin",
+                                 goal="weather", skill="generic"))
+    check(len(t.tool_results) == 1 and "ALREADY FETCHED" in t.tool_results[0]["text"]
+          and "Sunny" in t.tool_results[0]["text"],
+          "a repeated lookup isn't run again; its earlier content comes back instead")
+    check(t.state == TaskState.COMPLETED and "31°C" in t.summary and asked
+          and "Sunny" in asked[0],
+          "'fail' after good research -> answered from the results (not 'Unable to proceed')")
+    asked.clear()
+    c, store = make([tool("local.get_weather", city=f"City{i}") for i in range(30)])
+    c.llm.complete = fake_complete                           # type: ignore[assignment]
+    t = await run(c, store, Task(prompt="research", executor="api", owner="admin",
+                                 goal="research", skill="generic"))
+    from app.agent.controller import RESEARCH_HARD
+    check(t.state == TaskState.COMPLETED and len(asked) == 1
+          and sum(h.startswith("call ") for h in t.history) == RESEARCH_HARD,
+          f"endless searching stops at {RESEARCH_HARD} calls and answers from the notes")
+
     # 6. pre-authorized: risk-3 write runs without asking; risk-4 payment still asks
     c, store = make([tool("local.create_note", title="pre", body="auth"),
                      tool("local.pay_invoice", invoice_id="INV1", amount=500),
@@ -335,6 +363,28 @@ def http_tests():
 
 
 
+def page_extraction() -> None:
+    """Live (chittorgarh IPO page): the first 3000 chars of web.fetch were site menus, so
+    the model never saw the facts and invented an issue size and lot size."""
+    from app.tools.builtins import _html_to_text
+    menu = "".join(f"<li><a href='#'>{w}</a></li>" for w in
+                   ["IPO Dashboard", "Current IPOs", "Upcoming IPOs", "IPO Calendar",
+                    "Grey Market Premium", "IPO Reviews", "IPO Allotment Status"])
+    doc = (f"<html><head><title>X IPO</title></head><body><nav><ul>{menu}</ul></nav>"
+           f"<div class='side'><ul>{menu}</ul></div><main><p>X IPO is a book-built issue of "
+           "₹967.00 crores.</p><table><tr><td>Price Band</td><td>₹400 to ₹422</td></tr>"
+           "<tr><td>Lot Size</td><td>35 Shares</td></tr></table>"
+           + "<p>More detail about the company and its business. </p>" * 8
+           + "</main><footer>About us Contact</footer></body></html>")
+    title, text = _html_to_text(doc)
+    check(title == "X IPO" and text.startswith("X IPO is a book-built issue")
+          and "Price Band | ₹400 to ₹422" in text and "Lot Size | 35 Shares" in text
+          and "IPO Dashboard" not in text and "Contact" not in text,
+          "web.fetch keeps the content (table rows on one line), drops menus/nav/footer")
+    _, text = _html_to_text(f"<body><div><ul>{menu}</ul></div><p>Price band ₹400</p></body>")
+    check(text == "Price band ₹400", "a menu-only run of short links is dropped anywhere")
+
+
 async def web_search_fallback() -> None:
     """Live on the server, DuckDuckGo returned nothing (data-centre IP) and Wikipedia
     403'd the old browser-lookalike User-Agent. Now: DDG first, Wikipedia search second."""
@@ -401,6 +451,7 @@ async def web_search_fallback() -> None:
     check(not r.ok and "no results" in r.error, "web.search: SearXNG down too -> clear error")
 
 async def main():
+    page_extraction()
     await web_search_fallback()
     port = free_port()
     srv = subprocess.Popen([sys.executable, "-m", "tests.mcp_test_server", "--http", str(port)],
