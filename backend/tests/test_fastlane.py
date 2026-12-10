@@ -375,6 +375,31 @@ async def camera() -> None:
               and "Pictures/Zoro" in t.summary,
               f"{executor}: 'take a photo in 5 seconds' -> one camera.capture ({t.summary})")
 
+    # Live: the user pressed Cancel and the full agent took over and recorded anyway.
+    for err, want in (("cancelled by the user", TaskState.CANCELLED),
+                      ("no camera found on this PC", TaskState.FAILED)):
+        c, dev, calls, llm = await make()
+        used2: list = []
+
+        async def dev_tools3(task):
+            return [{"name": "camera.capture"}]
+
+        async def dev_call3(task, name, args, _e=err, _u=used2):
+            _u.append(name)
+            return {"ok": False, "error": _e}
+        planned2: list = []
+
+        async def plan2(task, _p=planned2):
+            _p.append(task.prompt)
+            task.set_state(TaskState.FAILED, "full agent (test)")
+        c._device_tools, c._call_device_tool, c._plan_phase = dev_tools3, dev_call3, plan2
+        t = Task(prompt="record a 5 second video", executor="desktop", device_id="desktop-fl",
+                 owner="desktop-fl")
+        c.store.create(t)
+        await asyncio.wait_for(c.run_task(t), 20)
+        check(t.state == want and used2 == ["camera.capture"] and not planned2 and not llm,
+              f"camera '{err}' -> {want.value}, no retry by the full agent ({t.summary})")
+
     # The model reaching for the camera when the user never asked: needs a yes.
     c, dev, calls, llm = await make()
     asked: list = []

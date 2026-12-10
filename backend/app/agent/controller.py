@@ -545,6 +545,19 @@ class AgentController:
                                       "text": str(res.get("text") or res.get("error"))[:500]})
             self.store.publish(task.id, "tool", label, ok=ok)
             audit(task.id, "tool_call", name, args=args, ok=ok)
+            if not ok and cmd.kind == "camera":
+                # Live: the user pressed Cancel, the full agent took over and recorded anyway.
+                # A camera failure (cancel, no camera, locked phone) ends here, honestly.
+                err = str(res.get("error") or "the camera failed")[:200]
+                task.reported_done = True
+                if "cancel" in err.lower():
+                    task.summary = "Cancelled — no photo or video was taken."
+                    task.set_state(TaskState.CANCELLED, "cancelled by the user")
+                else:
+                    task.summary = f"[FAIL] Couldn't use the camera: {err}"
+                    task.set_state(TaskState.FAILED, err)
+                self._emit(task)
+                return True
             if not ok:
                 return hand_over(f"{name} failed: {str(res.get('error'))[:120]}")
             return finish(str(res.get("text") or "Done."))
@@ -840,6 +853,9 @@ class AgentController:
             t0 = time.monotonic()
             res = await self._call_device_tool(task, name, args)
             ok = bool(res.get("ok"))
+            if name.startswith("camera.") and not ok and "cancel" in str(res.get("error")).lower():
+                res = {"ok": False, "error": "the user CANCELLED the camera — do not try again; "
+                                             "finish and tell them nothing was taken"}
             return record(ok, str(res.get("text") or res.get("error") or ""),
                           error="" if ok else str(res.get("error") or ""),
                           elapsed=time.monotonic() - t0)
