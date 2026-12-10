@@ -109,6 +109,8 @@ class AgentWebSocketClient(
             override fun onOpen(ws: WebSocket, response: Response) {
                 if (gen != generation) return
                 authRejected = false
+                backoffMs = 1_000L
+                connected = true
                 Log.i(TAG, "connected as $deviceId")
             }
 
@@ -126,7 +128,7 @@ class AgentWebSocketClient(
                     scheduleReconnect(gen, 30_000)
                 } else {
                     Log.w(TAG, "ws failure: ${t.message}")
-                    scheduleReconnect(gen, 2_000)
+                    scheduleReconnect(gen, nextDelay())
                 }
             }
 
@@ -141,7 +143,7 @@ class AgentWebSocketClient(
                     Log.w(TAG, "backend closed the socket (revoked?) — pair again")
                     scheduleReconnect(gen, 30_000)
                 } else {
-                    scheduleReconnect(gen, 2_000)
+                    scheduleReconnect(gen, nextDelay())
                 }
             }
         })
@@ -207,7 +209,20 @@ class AgentWebSocketClient(
         ws.send(JSONObject().put("rid", rid).put("payload", payload).toString())
     }
 
+    /** Flaky mobile data: retry soon, then back off (1 s, 2 s, 4 s … 30 s) to save battery. */
+    @Volatile private var backoffMs = 1_000L
+    /** True while the device link to the server is up (shown in the app). */
+    @Volatile var connected = false
+        private set
+
+    private fun nextDelay(): Long {
+        val d = backoffMs
+        backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+        return d
+    }
+
     private fun scheduleReconnect(gen: Int, delayMs: Long) {
+        connected = false
         if (closed) return
         Thread {
             try { Thread.sleep(delayMs) } catch (_: InterruptedException) {}

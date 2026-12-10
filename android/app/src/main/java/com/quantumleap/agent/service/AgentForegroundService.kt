@@ -118,11 +118,7 @@ class AgentForegroundService : Service() {
     }
 
     // ---------------- full-duplex conversation ---------------- //
-    private fun sessionId(): String {
-        val prefs = getSharedPreferences("agent", Context.MODE_PRIVATE)
-        return prefs.getString("voice_sid", null) ?: ("zoro-" + java.util.UUID.randomUUID()
-            .toString().take(12)).also { prefs.edit().putString("voice_sid", it).apply() }
-    }
+    private fun sessionId(): String = com.quantumleap.agent.net.ZoroApi.sessionId(this)
 
     private fun startConversation() {
         pauseWake()                 // Porcupine and the conversation can't share the mic
@@ -237,7 +233,7 @@ class AgentForegroundService : Service() {
     }
 
     private fun runCommand(command: String) {
-        if (command.isNotBlank()) { createTask(command); speak("On it.") }
+        if (command.isNotBlank()) createTask(command)
         resumeWake()
     }
 
@@ -255,21 +251,18 @@ class AgentForegroundService : Service() {
     }
 
     // ---------------- helpers ---------------- //
+    /** A spoken command goes to the same conversation as the app (the server's brain
+     *  answers, starts or steers a task, changes the volume …); its reply is spoken. */
     private fun createTask(prompt: String) {
-        val body = JSONObject().put("prompt", prompt).toString()
-            .toRequestBody("application/json".toMediaType())
-        val req = Request.Builder().url("${BuildConfig.BACKEND_HTTP_URL}/tasks").post(body)
-            .withAuth(this).build()
-        http.newCall(req).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                Log.w(TAG, "task post failed: ${e.message}"); main.post { speak("I couldn't reach the server.") }
+        com.quantumleap.agent.net.ZoroApi.turn(this, prompt) { turn, err ->
+            main.post {
+                when {
+                    err == "signed out" -> speak("This phone is signed out. Open the app and sign in.")
+                    err != null -> { Log.w(TAG, "turn failed: $err"); speak("I couldn't reach the server.") }
+                    else -> speak(turn?.reply?.takeIf { it.isNotBlank() } ?: "On it.")
+                }
             }
-            override fun onResponse(call: Call, response: Response) {
-                val code = response.code
-                response.close()
-                if (code == 401) main.post { speak("This phone isn't paired yet. Open the app and enter a pairing code.") }
-            }
-        })
+        }
     }
 
     private fun stopTasks() {

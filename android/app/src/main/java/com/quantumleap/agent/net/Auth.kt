@@ -41,6 +41,14 @@ object Auth {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_TOKEN).apply()
     }
 
+    /** The signed-in username, shown in Settings (the password is never stored). */
+    fun user(ctx: Context): String =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("user", "") ?: ""
+
+    fun saveUser(ctx: Context, user: String) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("user", user).apply()
+    }
+
     /** Add the bearer header if this phone is paired. */
     fun Request.Builder.withAuth(ctx: Context): Request.Builder {
         val t = token(ctx)

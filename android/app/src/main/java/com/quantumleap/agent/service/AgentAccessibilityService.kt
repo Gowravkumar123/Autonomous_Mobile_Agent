@@ -63,6 +63,10 @@ class AgentAccessibilityService : AccessibilityService(), AgentWebSocketClient.H
     val authRejected: Boolean
         get() = ws?.authRejected == true
 
+    /** True while the device link to the server is up. */
+    val linkUp: Boolean
+        get() = ws?.connected == true
+
     override fun onDestroy() {
         ws?.disconnect()
         instance = null

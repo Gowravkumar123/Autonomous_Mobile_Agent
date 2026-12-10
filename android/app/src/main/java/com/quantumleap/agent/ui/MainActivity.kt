@@ -1,340 +1,691 @@
 package com.quantumleap.agent.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
+import android.text.InputType
 import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.quantumleap.agent.BuildConfig
 import com.quantumleap.agent.net.Auth
-import com.quantumleap.agent.net.Auth.withAuth
+import com.quantumleap.agent.net.EventStream
+import com.quantumleap.agent.net.ZoroApi
 import com.quantumleap.agent.service.AgentAccessibilityService
 import com.quantumleap.agent.service.AgentForegroundService
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import org.json.JSONObject
-import java.io.IOException
 import java.util.Locale
 
 /**
- * Companion UI with voice: give commands by speaking, hear the agent's questions read
- * aloud, and answer them by voice — all without touching the target app. Falls back to
- * typing throughout.
+ * Zoro on the phone — same look and behaviour as the desktop app: sign in, then talk or
+ * type in one conversation (Zoro answers, starts or steers tasks, changes the volume …),
+ * watch each step live, and approve / answer right in the chat.
  */
 class MainActivity : AppCompatActivity() {
 
-    private val http = OkHttpClient()
-    private val ui = Handler(Looper.getMainLooper())
-    private lateinit var status: TextView
-    private lateinit var panel: LinearLayout
-    private lateinit var pairStatus: TextView
+    // ------------------------------------------------------------------ palette (= desktop)
+    private var dark = false
+    private val bg get() = if (dark) 0xFF141619.toInt() else 0xFFF6F6F3.toInt()
+    private val panelC get() = if (dark) 0xFF1C1F23.toInt() else 0xFFFFFFFF.toInt()
+    private val ink get() = if (dark) 0xFFE8EAED.toInt() else 0xFF1C1E22.toInt()
+    private val muted get() = if (dark) 0xFFA0A6B0.toInt() else 0xFF646B76.toInt()
+    private val line get() = if (dark) 0xFF2E3238.toInt() else 0xFFE1E3E7.toInt()
+    private val accent get() = if (dark) 0xFF4FB386.toInt() else 0xFF2E7D5A.toInt()
+    private val accentInk get() = if (dark) 0xFF0D1A13.toInt() else 0xFFFFFFFF.toInt()
+    private val accentSoft get() = if (dark) 0xFF1C3329.toInt() else 0xFFE3F2EA.toInt()
+    private val warn = 0xFFD98E04.toInt()
+    private val danger = 0xFFC0392B.toInt()
 
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
-    private var handlingQuestionFor: String? = null   // task_id of the question being handled
-    private var voiceBusy = false
+    private val ui = Handler(Looper.getMainLooper())
+    private lateinit var statusDot: View
+    private lateinit var statusText: TextView
+    private lateinit var content: FrameLayout
+    private lateinit var signInView: View
+    private lateinit var chatView: View
+    private lateinit var settingsView: ScrollView
+    private lateinit var messages: LinearLayout
+    private lateinit var chatScroll: ScrollView
+    private lateinit var cardArea: LinearLayout
+    private lateinit var composer: View
+    private lateinit var input: EditText
+    private lateinit var sendBtn: Button
+    private lateinit var stopBtn: Button
+    private lateinit var micBtn: Button
+    private lateinit var setupCard: LinearLayout
+
+    private var events: EventStream? = null
+    @Volatile private var eventsUp = false
+    private var taskId = ""
+    private var taskState = ""
+    private val shownTasks = mutableSetOf<String>()       // tasks whose request is in the chat
+    private var lastResult = ""
+    private var cardSig = ""
+    private var listening = false
+    private var screen = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ensureMicPermission()
-        tts = TextToSpeech(this) { st -> ttsReady = (st == TextToSpeech.SUCCESS) }
-
+        dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        window.statusBarColor = panelC
+        window.navigationBarColor = bg
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 64, 48, 48)
+            setBackgroundColor(bg)
+            fitsSystemWindows = true
         }
-        root.addView(TextView(this).apply { text = "OnePiece — Zoro"; textSize = 24f })
-        root.addView(TextView(this).apply {
-            text = "Backend: ${BuildConfig.BACKEND_HTTP_URL}"; setPadding(0, 8, 0, 24)
-        })
-        root.addView(Button(this).apply {
-            text = "1 · Enable the controller (Accessibility)"
-            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        })
-
-        // --- pairing: the backend only accepts paired phones ---
-        pairStatus = TextView(this).apply { setPadding(0, 16, 0, 4) }
-        root.addView(pairStatus)
-        val pairRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val codeField = EditText(this).apply {
-            hint = "6-digit pairing code"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            tag = "pair_code"
-        }
-        pairRow.addView(codeField, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        pairRow.addView(Button(this).apply {
-            text = "Pair"
-            tag = "pair_button"
-            setOnClickListener {
-                val code = codeField.text.toString().trim()
-                if (code.length != 6) { toast("Enter the 6-digit code"); return@setOnClickListener }
-                Auth.pair(this@MainActivity, code) { ok, msg ->
-                    ui.post {
-                        toast(msg)
-                        if (ok) {
-                            codeField.setText("")
-                            AgentAccessibilityService.instance?.reconnect()
-                        }
-                        refreshPairStatus()
-                    }
-                }
-            }
-        })
-        root.addView(pairRow)
-        refreshPairStatus()
-
-        val prompt = EditText(this).apply {
-            hint = "Speak or type a task, e.g. 'order a chicken biryani, cheapest, stop before payment'"
-            minLines = 2
-        }
-        root.addView(TextView(this).apply { text = "2 · Say or type the task"; setPadding(0, 24, 0, 8) })
-        root.addView(prompt)
-
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(Button(this).apply {
-            text = "🎤 Speak"
-            setOnClickListener {
-                if (!hasMic()) { ensureMicPermission(); return@setOnClickListener }
-                listen(
-                    onResult = { text -> prompt.setText(text); createTask(text) },
-                    onError = { toast("Didn't catch that") })
-            }
-        })
-        row.addView(Button(this).apply {
-            text = "Run"
-            setOnClickListener {
-                val text = prompt.text.toString().trim()
-                when {
-                    text.isEmpty() -> toast("Say or type a task first")
-                    AgentAccessibilityService.instance == null -> toast("Enable the controller first")
-                    else -> createTask(text)
-                }
-            }
-        })
-        root.addView(row)
-
-        root.addView(Button(this).apply {
-            text = "⛔  STOP the agent"
-            setOnClickListener { stopAll() }
-        })
-
-        // --- voice ---
-        val prefs = getSharedPreferences("agent", MODE_PRIVATE)
-        root.addView(TextView(this).apply {
-            text = "3 · Voice"; textSize = 18f; setPadding(0, 24, 0, 4)
-        })
-        root.addView(Button(this).apply {
-            text = "💬 Talk with Zoro (hands-free conversation)"
-            setOnClickListener {
-                if (!hasMic()) { ensureMicPermission(); return@setOnClickListener }
-                AgentForegroundService.converse(this@MainActivity)
-                toast("Conversation on — just talk; interrupt any time. Tap again to end.")
-            }
-        })
-        root.addView(TextView(this).apply {
-            text = "Conversation: talk naturally; Zoro answers out loud and you can interrupt it. " +
-                   "Payments are never approved by voice — confirm them on screen. " +
-                   "Push-to-talk: tap 🎤 Speak above (or the notification's Speak). " +
-                   "Hands-free wake word (\"Jarvis\", or \"Hey Zoro\" if a custom keyword is " +
-                   "bundled) needs a free Picovoice AccessKey from console.picovoice.ai:"
-            setPadding(0, 0, 0, 8)
-        })
-        val keyField = EditText(this).apply {
-            hint = "Picovoice AccessKey"
-            setText(prefs.getString("pv_key", ""))
-        }
-        root.addView(keyField)
-        val wakeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        wakeRow.addView(Button(this).apply {
-            text = "Enable wake word"
-            setOnClickListener {
-                if (!hasMic()) { ensureMicPermission(); return@setOnClickListener }
-                prefs.edit().putString("pv_key", keyField.text.toString().trim()).apply()
-                AgentForegroundService.wakeOn(this@MainActivity)
-                toast("Wake word starting…")
-            }
-        })
-        wakeRow.addView(Button(this).apply {
-            text = "Disable"
-            setOnClickListener { AgentForegroundService.wakeOff(this@MainActivity); toast("Wake word off") }
-        })
-        root.addView(wakeRow)
-
-        status = TextView(this).apply { text = "Status: idle"; setPadding(0, 32, 0, 16) }
-        root.addView(status)
-        panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; visibility = LinearLayout.GONE
-        }
-        root.addView(panel)
-
+        root.addView(header())
+        content = FrameLayout(this)
+        root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+        signInView = signIn()
+        chatView = chat()
+        settingsView = settings()
+        content.addView(signInView, FrameLayout.LayoutParams(-1, -1))
+        content.addView(chatView, FrameLayout.LayoutParams(-1, -1))
+        content.addView(settingsView, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
-        startLoop()
+
+        events = EventStream(applicationContext, object : EventStream.Listener {
+            override fun onEvent(ev: JSONObject) { ui.post { onServerEvent(ev) } }
+            override fun onLink(connected: Boolean, rejected: Boolean) {
+                eventsUp = connected
+                ui.post {
+                    if (rejected && Auth.isPaired(this@MainActivity)) {
+                        // The server no longer accepts this phone's token (signed out elsewhere).
+                        Auth.clear(this@MainActivity)
+                        show("signin", note = "Signed out — please sign in again")
+                    }
+                    refreshStatus()
+                }
+            }
+        })
+        show(if (Auth.isPaired(this)) "chat" else "signin")
+        if (Auth.isPaired(this)) events?.start()
+        ui.post(tick)
     }
 
     override fun onDestroy() {
-        tts?.shutdown()
+        ui.removeCallbacksAndMessages(null)
+        events?.stop()
         super.onDestroy()
     }
 
-    // --------------------------------------------------------------- //
-    private fun refreshPairStatus() {
+    override fun onResume() {
+        super.onResume()
+        refreshSetup()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (screen == "settings") show("chat") else super.onBackPressed()
+    }
+
+    // ------------------------------------------------------------------ building blocks
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun round(color: Int, radius: Int = 12, stroke: Int? = null) = GradientDrawable().apply {
+        cornerRadius = dp(radius).toFloat()
+        setColor(color)
+        if (stroke != null) setStroke(dp(1), stroke)
+    }
+
+    private fun text(s: String, size: Float = 15f, color: Int = ink, bold: Boolean = false) =
+        TextView(this).apply {
+            text = s; textSize = size; setTextColor(color)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            setLineSpacing(0f, 1.15f)
+        }
+
+    private fun button(label: String, kind: String = "ghost", onClick: () -> Unit) =
+        Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 14f
+            stateListAnimator = null
+            minHeight = dp(40); minimumHeight = dp(40)
+            setPadding(dp(14), 0, dp(14), 0)
+            when (kind) {
+                "primary" -> { background = round(accent, 10); setTextColor(accentInk)
+                               setTypeface(typeface, Typeface.BOLD) }
+                "danger" -> { background = round(danger, 10); setTextColor(Color.WHITE)
+                              setTypeface(typeface, Typeface.BOLD) }
+                else -> { background = round(panelC, 10, line); setTextColor(ink) }
+            }
+            setOnClickListener { onClick() }
+        }
+
+    private fun field(hint: String, password: Boolean = false) = EditText(this).apply {
+        this.hint = hint
+        setHintTextColor(muted); setTextColor(ink); textSize = 15f
+        background = round(panelC, 10, line)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        inputType = if (password) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    else InputType.TYPE_CLASS_TEXT
+        isSingleLine = true
+    }
+
+    private fun lp(w: Int = -1, h: Int = -2, top: Int = 0, bottom: Int = 0) =
+        LinearLayout.LayoutParams(w, h).apply { topMargin = dp(top); bottomMargin = dp(bottom) }
+
+    // ------------------------------------------------------------------ header
+    private fun header(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(10), dp(10), dp(10))
+            background = GradientDrawable().apply { setColor(panelC) }
+        }
+        bar.addView(text("Zoro", 20f, ink, bold = true))
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = round(bg, 20)
+        }
+        statusDot = View(this).apply { background = round(muted, 5) }
+        pill.addView(statusDot, LinearLayout.LayoutParams(dp(8), dp(8)))
+        statusText = text("Starting…", 12f, muted).apply { setPadding(dp(6), 0, 0, 0) }
+        pill.addView(statusText)
+        bar.addView(pill, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) })
+        bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        bar.addView(button("Talk") {
+            if (!hasMic()) { askMic(); return@button }
+            AgentForegroundService.converse(this)
+            toast("Hands-free: just talk. Tap Talk again to end.")
+        })
+        bar.addView(button("Settings") { show(if (screen == "settings") "chat" else "settings") },
+                    LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        wrap.addView(bar)
+        wrap.addView(View(this).apply { setBackgroundColor(line) }, LinearLayout.LayoutParams(-1, dp(1)))
+        return wrap
+    }
+
+    private fun refreshStatus() {
         val svc = AgentAccessibilityService.instance
-        pairStatus.text = when {
-            !Auth.isPaired(this) -> "Pairing: NOT paired (${Auth.deviceId}) — enter a code from the backend"
-            svc?.authRejected == true -> "Pairing: backend rejected this phone — pair again"
-            else -> "Pairing: paired as ${Auth.deviceId} ✓"
+        val (color, label) = when {
+            !Auth.isPaired(this) -> muted to "Signed out"
+            !eventsUp -> warn to "Connecting…"
+            svc == null -> warn to "Phone control off"
+            !svc.linkUp -> warn to "Reconnecting…"
+            taskId.isNotEmpty() && running() -> accent to "Working"
+            else -> accent to "Connected"
+        }
+        statusDot.background = round(color, 5)
+        statusText.text = label
+    }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            refreshStatus()
+            renderCards()
+            ui.postDelayed(this, 1000)
         }
     }
 
-    private fun createTask(prompt: String) {
-        val body = JSONObject().put("prompt", prompt).toString()
-            .toRequestBody("application/json".toMediaType())
-        val req = Request.Builder().url("${BuildConfig.BACKEND_HTTP_URL}/tasks").post(body)
-            .withAuth(this).build()
-        http.newCall(req).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                ui.post { toast("Could not reach backend: ${e.message}") }
+    // ------------------------------------------------------------------ screens
+    private fun show(which: String, note: String = "") {
+        screen = which
+        signInView.visibility = if (which == "signin") View.VISIBLE else View.GONE
+        chatView.visibility = if (which == "chat") View.VISIBLE else View.GONE
+        settingsView.visibility = if (which == "settings") View.VISIBLE else View.GONE
+        if (which == "signin") signInNote.text = note
+        if (which == "settings") fillSettings()
+        if (which == "chat") refreshSetup()
+        refreshStatus()
+    }
+
+    // ---- sign in ----
+    private lateinit var signInNote: TextView
+
+    private fun signIn(): View {
+        val scroll = ScrollView(this).apply { isFillViewport = true }
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(22), dp(20), dp(20))
+            background = round(panelC, 16, line)
+        }
+        card.addView(text("Sign in to Zoro", 22f, ink, bold = true))
+        card.addView(text("Your own Zoro server · ${BuildConfig.BACKEND_HTTP_URL.removePrefix("http://").removePrefix("https://")}",
+                          13f, muted), lp(top = 4, bottom = 16))
+        val user = field("Username").apply { setText(Auth.user(this@MainActivity)) }
+        val pass = field("Password", password = true).apply { imeOptions = EditorInfo.IME_ACTION_DONE }
+        val code = field("6-digit pairing code").apply {
+            inputType = InputType.TYPE_CLASS_NUMBER; visibility = View.GONE }
+        signInNote = text("", 13f, danger)
+        card.addView(user, lp(bottom = 10)); card.addView(pass, lp(bottom = 10)); card.addView(code, lp(bottom = 10))
+        card.addView(signInNote, lp(bottom = 8))
+        var useCode = false
+        lateinit var go: Button
+        val submit = {
+            signInNote.setTextColor(danger)
+            if (useCode) {
+                val c = code.text.toString().trim()
+                if (c.length != 6) signInNote.text = "Enter the 6-digit code"
+                else { go.isEnabled = false; signInNote.setTextColor(muted); signInNote.text = "Pairing…"
+                    Auth.pair(this, c) { ok, msg -> ui.post { go.isEnabled = true; afterSignIn(ok, msg); if (ok) code.setText("") } } }
+            } else {
+                val u = user.text.toString().trim(); val p = pass.text.toString()
+                if (u.isEmpty() || p.isEmpty()) signInNote.text = "Enter your username and password"
+                else { go.isEnabled = false; signInNote.setTextColor(muted); signInNote.text = "Signing in…"
+                    pass.setText("")                                  // never kept on screen
+                    ZoroApi.login(this, u, p) { ok, msg -> ui.post { go.isEnabled = true; afterSignIn(ok, msg) } } }
             }
-            override fun onResponse(call: Call, response: Response) {
-                val code = response.code
-                response.close()
-                ui.post {
-                    if (code == 401) toast("Not paired — enter a pairing code first")
-                    else { speak("Starting."); toast("Task started") }
+        }
+        go = button("Sign in", "primary") { submit() }
+        card.addView(go, lp(top = 4))
+        pass.setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_DONE) { submit(); true } else false }
+        val toggle = text("Use a pairing code instead", 13f, accent).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(14), 0, 0)
+        }
+        toggle.setOnClickListener {
+            useCode = !useCode
+            user.visibility = if (useCode) View.GONE else View.VISIBLE
+            pass.visibility = if (useCode) View.GONE else View.VISIBLE
+            code.visibility = if (useCode) View.VISIBLE else View.GONE
+            go.text = if (useCode) "Pair" else "Sign in"
+            toggle.text = if (useCode) "Sign in with username and password" else "Use a pairing code instead"
+            signInNote.text = ""
+        }
+        card.addView(toggle)
+        outer.addView(card, LinearLayout.LayoutParams(-1, -2))
+        scroll.addView(outer)
+        return scroll
+    }
+
+    private fun afterSignIn(ok: Boolean, msg: String) {
+        if (!ok) { signInNote.setTextColor(danger); signInNote.text = msg; return }
+        AgentAccessibilityService.instance?.reconnect()
+        events?.start(); events?.restart()
+        show("chat")
+        toast("Signed in")
+    }
+
+    // ---- chat ----
+    private fun chat(): View {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        chatScroll = ScrollView(this).apply { isFillViewport = true }
+        messages = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        setupCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = round(panelC, 14, line)
+        }
+        messages.addView(setupCard, lp(bottom = 12))
+        messages.addView(text("Ask me anything, or tell me what to do on this phone — " +
+            "\"play a Telugu song\", \"take a photo in 5 seconds\", \"book two movie tickets, " +
+            "stop before payment\".", 14f, muted).apply { gravity = Gravity.CENTER
+            setPadding(dp(8), dp(6), dp(8), dp(10)) })
+        chatScroll.addView(messages)
+        col.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        cardArea = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(12), 0)
+        }
+        col.addView(cardArea)
+        composer = composerBar()
+        col.addView(composer)
+        return col
+    }
+
+    private fun composerBar(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+            setPadding(dp(10), dp(8), dp(10), dp(10))
+            setBackgroundColor(panelC)
+        }
+        input = EditText(this).apply {
+            hint = "Message Zoro…"
+            setHintTextColor(muted); setTextColor(ink); textSize = 15f
+            background = round(bg, 20, line)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            maxLines = 4
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        }
+        bar.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+        micBtn = button("Mic") { pushToTalk() }
+        bar.addView(micBtn, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        sendBtn = button("Send", "primary") { send() }
+        bar.addView(sendBtn, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        stopBtn = button("Stop", "danger") { stopAll() }.apply { visibility = View.GONE }
+        bar.addView(stopBtn, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        wrap.addView(View(this).apply { setBackgroundColor(line) }, LinearLayout.LayoutParams(-1, dp(1)))
+        wrap.addView(bar)
+        return wrap
+    }
+
+    private fun bubble(s: String, mine: Boolean, tone: Int? = null) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = if (mine) Gravity.END else Gravity.START
+        }
+        val t = text(s, 15f, ink).apply {
+            setPadding(dp(13), dp(9), dp(13), dp(9))
+            background = if (mine) round(accentSoft, 16) else round(panelC, 16, tone ?: line)
+            setTextIsSelectable(true)
+            maxWidth = (resources.displayMetrics.widthPixels * 0.82).toInt()
+        }
+        row.addView(t, LinearLayout.LayoutParams(-2, -2))
+        messages.addView(row, lp(top = 4, bottom = 4))
+        scrollDown()
+    }
+
+    private fun step(s: String, color: Int = muted, italic: Boolean = false) {
+        val t = text(s, 13f, color).apply {
+            setPadding(dp(10), dp(1), dp(4), dp(1))
+            if (italic) setTypeface(typeface, Typeface.ITALIC)
+        }
+        messages.addView(t, lp())
+        scrollDown()
+    }
+
+    private fun scrollDown() = chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+
+    private fun running() = taskId.isNotEmpty() && taskState !in TERMINAL
+
+    private fun syncButtons() {
+        val r = running()
+        stopBtn.visibility = if (r) View.VISIBLE else View.GONE
+        input.hint = if (r) "Tell Zoro something about this task…" else "Message Zoro…"
+    }
+
+    private fun send() {
+        val s = input.text.toString().trim()
+        if (s.isEmpty()) return
+        input.setText("")
+        say(s, typed = true)
+    }
+
+    /** One turn of the conversation (typed or push-to-talk). */
+    private fun say(s: String, typed: Boolean) {
+        bubble(if (typed) s else "🎙 $s", mine = true)
+        sendBtn.isEnabled = false
+        ZoroApi.turn(this, s) { turn, err ->
+            ui.post {
+                sendBtn.isEnabled = true
+                when {
+                    err == "signed out" -> { Auth.clear(this); show("signin", "Signed out — please sign in again") }
+                    err != null -> bubble("Couldn't reach Zoro: $err", mine = false, tone = danger)
+                    turn != null -> {
+                        if (turn.reply.isNotBlank()) bubble(turn.reply, mine = false)
+                        val newTask = turn.intent in setOf("new_task", "replace") && turn.taskId.isNotEmpty()
+                        if (newTask && (turn.taskId != taskId || !running())) adopt(turn.taskId, shown = s)
+                    }
                 }
             }
-        })
+        }
     }
+
+    /** Follow a task in the chat; shows what Zoro understood when it differs from the words. */
+    private fun adopt(id: String, shown: String?) {
+        taskId = id; taskState = "RUNNING"; lastResult = ""
+        shownTasks += id
+        syncButtons(); refreshStatus()
+        ZoroApi.task(this, id) { t ->
+            ui.post {
+                if (t == null || id != taskId) return@post
+                val prompt = t.optString("prompt")
+                if (shown == null && prompt.isNotBlank()) bubble("🎙 $prompt", mine = true)
+                else if (shown != null && prompt.isNotBlank() && prompt.trim() != shown.trim())
+                    step("Understood: $prompt", italic = true)
+                applyState(t.optString("state"), t.optString("summary"), t.optString("error"))
+            }
+        }
+    }
+
+    private fun onServerEvent(ev: JSONObject) {
+        val id = ev.optString("task_id")
+        val kind = ev.optString("kind")
+        val detail = ev.optString("detail")
+        val data = ev.optJSONObject("data") ?: JSONObject()
+        if (id.isEmpty()) return
+        if (id != taskId) {
+            // A task started by voice / hands-free (or the notification): follow it.
+            if (running() || id in shownTasks || kind == "state" && detail in TERMINAL) return
+            adopt(id, shown = null)
+            return
+        }
+        when (kind) {
+            "state" -> applyState(detail, data.optString("summary"), data.optString("error"))
+            "note" -> if (detail.isNotBlank() && !detail.startsWith("fast lane")) step("• $detail")
+            "tool" -> step("• " + prettyTool(detail))
+            "action" -> step("▸ $detail")
+            "approval" -> step("Approval needed: $detail", warn)
+            "ask_user" -> bubble(detail.replace(" | ", "\n"), mine = false, tone = accent)
+        }
+    }
+
+    private fun prettyTool(d: String): String =
+        Regex("""^call ([\w.\-]+)\((.*)\) -> (ok|error)""").find(d)?.let {
+            val (name, _, res) = it.destructured
+            "$name ${if (res == "ok") "✓" else "✗"}"
+        } ?: d
+
+    private fun applyState(state: String, summary: String, error: String) {
+        if (state.isEmpty()) return
+        taskState = state
+        val isResult = state in TERMINAL || (state == "WAITING_FOR_USER" && summary.isNotBlank())
+        if (isResult) {
+            val txt = clean(summary.ifBlank { error.ifBlank { state.lowercase() } })
+            val key = "$taskId|$state|$txt"
+            if (key != lastResult) {
+                lastResult = key
+                val ok = state == "COMPLETED" || state == "WAITING_FOR_USER"
+                bubble(txt, mine = false, tone = if (ok) accent else if (state == "CANCELLED") muted else danger)
+            }
+            if (state == "WAITING_FOR_USER") taskState = "COMPLETED"
+        }
+        syncButtons(); refreshStatus()
+    }
+
+    private fun clean(s: String) = s.replace(Regex("""^\s*\[(OK|FAIL|FAILED|PARTIAL|DONE)]\s*"""), "")
 
     private fun stopAll() {
-        val req = Request.Builder().url("${BuildConfig.BACKEND_HTTP_URL}/stop")
-            .post("".toRequestBody("application/json".toMediaType())).withAuth(this).build()
-        http.newCall(req).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) { ui.post { toast("Couldn't reach server") } }
-            override fun onResponse(call: Call, response: Response) {
-                response.close(); ui.post { toast("Stopped"); speak("Stopped.") }
-            }
-        })
+        ZoroApi.stop(this) { ok -> ui.post { if (!ok) toast("Couldn't reach the server") } }
+        step("Stopping…", warn)
     }
 
-    private fun startLoop() {
-        ui.post(object : Runnable {
-            override fun run() {
-                val svc = AgentAccessibilityService.instance
-                status.text = "Status: " + (svc?.lastStatus ?: "controller not enabled")
-                refreshPairStatus()
-                render(svc)   // voice Q&A is handled by AgentForegroundService in the background
-                ui.postDelayed(this, 1000)
-            }
-        })
-    }
-
-    private fun render(svc: AgentAccessibilityService?) {
-        panel.removeAllViews()
-        if (svc == null) { panel.visibility = LinearLayout.GONE; return }
-        val approval = svc.pendingApproval
-        val question = svc.pendingQuestion
-        if (approval == null && question == null) { panel.visibility = LinearLayout.GONE; return }
-        panel.visibility = LinearLayout.VISIBLE
-
+    // ---- approvals / questions (pinned above the composer) ----
+    private fun renderCards() {
+        val svc = AgentAccessibilityService.instance
+        val approval = svc?.pendingApproval
+        val question = svc?.pendingQuestion
+        val sig = (approval?.optString("task_id") ?: "") + "|" + (approval?.optString("reason") ?: "") +
+            "|" + (question?.toString()?.hashCode() ?: 0)
+        if (sig == cardSig) return                     // unchanged: keep what the user is typing
+        cardSig = sig
+        cardArea.removeAllViews()
+        if (svc == null) return
         if (approval != null) {
-            panel.addView(TextView(this).apply {
-                text = "⚠ ${approval.optString("title")}\n${approval.optString("summary")}" +
-                        "\nReason: ${approval.optString("reason")}"
-            })
-            panel.addView(Button(this).apply {
-                text = "Approve / I'll take over"; setOnClickListener { svc.answerApproval(true) }
-            })
-            panel.addView(Button(this).apply {
-                text = "Decline"; setOnClickListener { svc.answerApproval(false) }
-            })
-            panel.addView(Button(this).apply {
-                text = "Resume (after I finished paying)"; setOnClickListener { svc.resumeFromHandoff() }
-            })
+            val risk = approval.optInt("risk_level", 0)
+            val card = card(if (risk >= 4) danger else warn)
+            card.addView(text(approval.optString("title").ifBlank { "Approval needed" }, 15f, ink, bold = true))
+            val body = listOf(approval.optString("summary"), approval.optString("reason"))
+                .filter { it.isNotBlank() }.joinToString("\n")
+            if (body.isNotBlank()) card.addView(text(body, 13f, muted), lp(top = 4))
+            val code = approval.optString("code")
+            if (code.isNotBlank()) card.addView(text(code.take(1500), 12f, ink).apply {
+                typeface = Typeface.MONOSPACE; background = round(bg, 8)
+                setPadding(dp(8), dp(6), dp(8), dp(6)) }, lp(top = 6))
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(button(if (risk >= 4) "I'll take over" else "Approve", "primary") {
+                svc.answerApproval(true); cardSig = "" })
+            row.addView(button("Deny") { svc.answerApproval(false); cardSig = "" },
+                        LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
+            if (risk >= 4) row.addView(button("Done paying — resume") { svc.resumeFromHandoff() },
+                        LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
+            card.addView(row, lp(top = 10))
+            cardArea.addView(card, lp(top = 6, bottom = 6))
         }
         if (question != null) {
-            val q = question.optJSONArray("questions")?.optString(0) ?: "The agent needs more info."
-            panel.addView(TextView(this).apply { text = "❓ $q"; setPadding(0, 16, 0, 8) })
-            // Tappable choices (Zoro also reads them aloud and accepts a spoken answer).
-            val choices0 = question.optJSONArray("choices")?.optJSONArray(0)
-            if (choices0 != null) {
-                for (i in 0 until choices0.length()) {
-                    val opt = choices0.optString(i)
-                    if (opt.isNotBlank()) panel.addView(Button(this).apply {
-                        text = opt
-                        setOnClickListener {
-                            svc.answerClarification(opt); ui.postDelayed({ moveTaskToBack(true) }, 400)
-                        }
-                    })
+            val q = question.optJSONArray("questions")?.optString(0) ?: "Zoro needs more information."
+            val card = card(accent)
+            card.addView(text(q, 15f, ink, bold = true))
+            val choices = question.optJSONArray("choices")?.optJSONArray(0)
+            if (choices != null && choices.length() > 0) {
+                val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                for (i in 0 until choices.length()) {
+                    val opt = choices.optString(i)
+                    if (opt.isNotBlank()) wrap.addView(button(opt) {
+                        svc.answerClarification(opt); bubble(opt, mine = true); cardSig = "" }, lp(top = 6))
                 }
+                card.addView(wrap)
             }
-            val answer = EditText(this).apply { hint = "Or type / use the mic above" }
-            panel.addView(answer)
-            panel.addView(Button(this).apply {
-                text = "Send answer"
-                setOnClickListener {
-                    val a = answer.text.toString().trim()
-                    if (a.isNotEmpty()) { svc.answerClarification(a); ui.postDelayed({ moveTaskToBack(true) }, 400) }
-                }
+            val ans = field("Type your answer…").apply { imeOptions = EditorInfo.IME_ACTION_SEND }
+            val sendAns = {
+                val a = ans.text.toString().trim()
+                if (a.isNotEmpty()) { svc.answerClarification(a); bubble(a, mine = true); cardSig = "" }
+            }
+            ans.setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_SEND) { sendAns(); true } else false }
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(ans, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(button("Answer", "primary") { sendAns() },
+                        LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+            card.addView(row, lp(top = 8))
+            cardArea.addView(card, lp(top = 6, bottom = 6))
+        }
+    }
+
+    private fun card(edge: Int) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        background = round(panelC, 14, edge)
+    }
+
+    // ---- setup checklist (only what's missing) ----
+    private fun refreshSetup() {
+        if (!::setupCard.isInitialized) return
+        setupCard.removeAllViews()
+        val missing = mutableListOf<Triple<String, String, () -> Unit>>()
+        if (AgentAccessibilityService.instance == null) missing += Triple(
+            "Let Zoro use this phone", "Turn on \"OnePiece Controller\" in Accessibility so Zoro can tap and type for you.",
+            { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+        if (!hasMic()) missing += Triple("Microphone", "So you can talk to Zoro.", { askMic() })
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (!pm.isIgnoringBatteryOptimizations(packageName)) missing += Triple(
+            "Keep Zoro running", "Set battery to \"Unrestricted\" / \"No restrictions\" for OnePiece, " +
+                "or the phone may close Zoro in the background.",
+            { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) })
+        setupCard.visibility = if (missing.isEmpty()) View.GONE else View.VISIBLE
+        if (missing.isEmpty()) return
+        setupCard.addView(text("Finish setting up", 15f, ink, bold = true), lp(bottom = 6))
+        for ((title, why, act) in missing) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(text(title, 14f, ink, bold = true))
+            col.addView(text(why, 12f, muted))
+            row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(button("Open") { act() }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
+            setupCard.addView(row, lp(top = 6, bottom = 4))
+        }
+    }
+
+    // ---- settings ----
+    private fun settings(): ScrollView = ScrollView(this).apply { isFillViewport = true }
+
+    private fun fillSettings() {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(24))
+        }
+        fun section(title: String, vararg views: View) {
+            val c = card(line)
+            c.addView(text(title, 15f, ink, bold = true), lp(bottom = 6))
+            views.forEach { c.addView(it, lp(top = 4)) }
+            col.addView(c, lp(bottom = 12))
+        }
+        section("Account",
+            text(if (Auth.user(this).isNotBlank()) "Signed in as ${Auth.user(this)}" else "Signed in (pairing code)", 13f, muted),
+            button("Sign out") {
+                ZoroApi.logout(this) { ui.post {
+                    AgentAccessibilityService.instance?.reconnect()
+                    events?.stop(); taskId = ""; show("signin") } }
             })
-        }
-    }
-
-    // ---------------- speech helpers ---------------- //
-    private fun speak(text: String) = speakThen(text) {}
-
-    private fun speakThen(text: String, onDone: () -> Unit) {
-        val t = tts
-        if (t == null || !ttsReady) { onDone(); return }
-        val id = "u" + System.currentTimeMillis()
-        t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onError(utteranceId: String?) { ui.post(onDone) }
-            override fun onDone(utteranceId: String?) { ui.post(onDone) }
+        val svc = AgentAccessibilityService.instance
+        section("Phone control",
+            text(if (svc != null) "On — Zoro can tap and type for you. It always stops before payments " +
+                "and sign-ins and hands them to you." else "Off — turn on \"OnePiece Controller\" in Accessibility.", 13f, muted),
+            button("Accessibility settings") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+        val prefs = getSharedPreferences("agent", MODE_PRIVATE)
+        val key = field("Picovoice AccessKey").apply { setText(prefs.getString("pv_key", "")) }
+        val wakeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        wakeRow.addView(button("Turn on", "primary") {
+            if (!hasMic()) { askMic(); return@button }
+            prefs.edit().putString("pv_key", key.text.toString().trim()).apply()
+            AgentForegroundService.wakeOn(this); toast("Wake word starting…")
         })
-        t.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        wakeRow.addView(button("Turn off") { AgentForegroundService.wakeOff(this); toast("Wake word off") },
+                        LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
+        section("Wake word",
+            text("Say \"Jarvis\" (or \"Hey Zoro\" if bundled) to start talking hands-free. Needs a free " +
+                "Picovoice AccessKey from console.picovoice.ai.", 13f, muted), key, wakeRow)
+        section("Emergency stop",
+            text("Stops everything Zoro is doing on your devices.", 13f, muted),
+            button("Stop everything", "danger") { stopAll(); show("chat") })
+        section("About",
+            text("Server: ${BuildConfig.BACKEND_HTTP_URL}\nThis phone: ${Auth.deviceId}", 12f, muted))
+        settingsView.removeAllViews()
+        settingsView.addView(col)
     }
 
-    private fun listen(onResult: (String) -> Unit, onError: () -> Unit) {
-        if (voiceBusy) return
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) { onError(); return }
-        voiceBusy = true
-        val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-        }
-        recognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { status.text = "Status: listening…" }
+    // ------------------------------------------------------------------ voice (push-to-talk)
+    private fun pushToTalk() {
+        if (!hasMic()) { askMic(); return }
+        if (listening) return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) { toast("Speech recognition isn't available"); return }
+        listening = true
+        micBtn.text = "Listening…"; micBtn.background = round(accentSoft, 10, accent)
+        val rec = SpeechRecognizer.createSpeechRecognizer(this)
+        val done = { rec.destroy(); listening = false; micBtn.text = "Mic"; micBtn.background = round(panelC, 10, line) }
+        rec.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle?) {
-                voiceBusy = false
                 val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                recognizer.destroy()
-                if (best.isNullOrBlank()) onError() else onResult(best)
+                done()
+                if (best.isNullOrBlank()) toast("Didn't catch that") else say(best, typed = false)
             }
-            override fun onError(error: Int) { voiceBusy = false; recognizer.destroy(); onError() }
+            override fun onError(error: Int) { done(); toast("Didn't catch that") }
+            override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onEndOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
@@ -342,18 +693,27 @@ class MainActivity : AppCompatActivity() {
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
-        try { recognizer.startListening(intent) }
-        catch (e: Exception) { voiceBusy = false; recognizer.destroy(); onError() }
+        try {
+            rec.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            })
+        } catch (e: Exception) { done(); toast("Couldn't start the mic") }
     }
 
-    // ---------------- permissions ---------------- //
     private fun hasMic() = ContextCompat.checkSelfPermission(
         this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    private fun ensureMicPermission() {
-        if (!hasMic()) ActivityCompat.requestPermissions(
-            this, arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+    private fun askMic() = ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
+        super.onRequestPermissionsResult(code, perms, res)
+        refreshSetup()
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    companion object {
+        private val TERMINAL = setOf("COMPLETED", "FAILED", "CANCELLED")
+    }
 }
