@@ -68,7 +68,7 @@ class CameraCaptureActivity : AppCompatActivity() {
     private var mode = "photo"
     private var delayS = 3
     private var durationS = 10
-    private var facing = "front"
+    private var facing = "back"
     private var imageCapture: ImageCapture? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
@@ -83,7 +83,7 @@ class CameraCaptureActivity : AppCompatActivity() {
         mode = intent.getStringExtra(EXTRA_MODE) ?: "photo"
         delayS = intent.getIntExtra(EXTRA_DELAY, 3)
         durationS = intent.getIntExtra(EXTRA_DURATION, 10)
-        facing = intent.getStringExtra(EXTRA_FACING) ?: "front"
+        facing = intent.getStringExtra(EXTRA_FACING) ?: "back"
         buildUi()
         tones = try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 70) } catch (_: Exception) { null }
 
@@ -307,7 +307,7 @@ class CameraCaptureActivity : AppCompatActivity() {
                 .put("name", "camera.capture")
                 .put("description", "Take a photo or record a video with this phone's camera, " +
                     "after a visible countdown (the user sees the preview). Only when the user " +
-                    "asks for a photo/selfie/video.")
+                    "asks for a photo/selfie/video. camera: back (default) or front (selfies).")
                 .put("input_schema", JSONObject()
                     .put("type", "object")
                     .put("properties", JSONObject()
@@ -336,7 +336,8 @@ class CameraCaptureActivity : AppCompatActivity() {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
                     .putExtra(EXTRA_ID, id).putExtra(EXTRA_MODE, mode)
                     .putExtra(EXTRA_DELAY, delay).putExtra(EXTRA_DURATION, duration)
-                    .putExtra(EXTRA_FACING, if (args.optString("camera") == "back") "back" else "front"))
+                    // The back camera unless a selfie / the front one was asked for (like the camera app).
+                    .putExtra(EXTRA_FACING, if (args.optString("camera") == "front") "front" else "back"))
                 val waitS = delay + (if (mode == "video") duration else 0) + 60L
                 return fut.get(waitS, TimeUnit.SECONDS)
             } catch (e: TimeoutException) {

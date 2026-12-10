@@ -168,8 +168,16 @@ def _camera(t: str) -> Optional["Command"]:
         delay = 0
     delay = 3 if delay is None else max(0, min(30, delay))
     duration = 10 if duration is None else max(1, min(60, duration))
-    back = re.search(r"\b(?:back|rear|main)\s+camera\b", t, re.I)
-    facing = "back" if back else "front"
+    # Like the phone's camera app: the back camera unless it's a selfie / the front camera
+    # is asked for. Unsaid -> left to the device (a phone uses the back; a PC has one webcam).
+    if re.search(r"\b(?:back|rear|main|primary|outside)\s*(?:-\s*)?(?:camera|cam)\b|"
+                 r"\bwith\s+the\s+back\b|\b(?:using|use)\s+(?:the\s+)?back\b", t, re.I):
+        facing = "back"
+    elif re.search(r"\bselfies?\b|\b(?:front|selfie|inside)\s*(?:-\s*)?(?:facing\s+)?(?:camera|cam)\b|"
+                   r"\bof\s+me\b|\bof\s+myself\b", t, re.I):
+        facing = "front"
+    else:
+        facing = ""
     mode = "video" if video else "photo"
     return Command("camera", f"{mode}:{delay}:{duration if video else 0}:{facing}",
                    needs_device=True)
@@ -177,7 +185,9 @@ def _camera(t: str) -> Optional["Command"]:
 
 def camera_args(arg: str) -> dict:
     mode, delay, duration, facing = (arg.split(":") + ["", "", "", ""])[:4]
-    out = {"mode": mode or "photo", "delay_s": int(delay or 3), "camera": facing or "front"}
+    out = {"mode": mode or "photo", "delay_s": int(delay or 3)}
+    if facing:
+        out["camera"] = facing
     if out["mode"] == "video":
         out["duration_s"] = int(duration or 10)
     return out

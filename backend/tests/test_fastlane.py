@@ -326,18 +326,23 @@ async def camera() -> None:
     the user's device (desktop OR phone), no model calls; never a screenshot."""
     from app.agent.fastlane import camera_args
     cases = {
-        "take a photo": "photo:3:0:front",
-        "Take a photo in 5 seconds": "photo:5:0:front",
-        "take a photo 10 sec": "photo:10:0:front",
+        "take a photo": "photo:3:0:",
+        "Take a photo in 5 seconds": "photo:5:0:",
+        "take a photo 10 sec": "photo:10:0:",
         "Hey Zoro, take a selfie": "photo:3:0:front",
-        "can you take a picture after ten seconds": "photo:10:0:front",
-        "take a pic with a 5 second timer": "photo:5:0:front",
+        "take a selfie in 5 seconds": "photo:5:0:front",
+        "take a photo of me with the front camera": "photo:3:0:front",
+        "can you take a picture after ten seconds": "photo:10:0:",
+        "take a pic with a 5 second timer": "photo:5:0:",
         "click a photo with the back camera": "photo:3:0:back",
-        "record a 10 second video": "video:3:10:front",
-        "take a video for 30 seconds": "video:3:30:front",
-        "record a video in 5 seconds for 20 seconds": "video:5:20:front",
-        "record a 2 minute video": "video:3:60:front",
-        "take a photo right away": "photo:0:0:front",
+        "take a photo using the rear camera in 10 seconds": "photo:10:0:back",
+        "take a photo with the main camera": "photo:3:0:back",
+        "record a 10 second video": "video:3:10:",
+        "record a 10 second video with the back camera": "video:3:10:back",
+        "take a video for 30 seconds": "video:3:30:",
+        "record a video in 5 seconds for 20 seconds": "video:5:20:",
+        "record a 2 minute video": "video:3:60:",
+        "take a photo right away": "photo:0:0:",
     }
     got = {p: (lambda c: c.arg if c and c.kind == "camera" else None)(parse(p)) for p in cases}
     check(got == cases, f"photo / video requests parse with timer + length ({got})")
@@ -347,7 +352,8 @@ async def camera() -> None:
         check(c is None or c.kind != "camera", f"not a camera request: {p!r}")
     check(camera_args("video:5:20:back") == {"mode": "video", "delay_s": 5, "duration_s": 20,
                                              "camera": "back"}
-          and camera_args("photo:3:0:front") == {"mode": "photo", "delay_s": 3, "camera": "front"},
+          and camera_args("photo:3:0:front") == {"mode": "photo", "delay_s": 3, "camera": "front"}
+          and camera_args("photo:3:0:") == {"mode": "photo", "delay_s": 3},
           "camera args for the device tool")
 
     for executor, dev_id in (("desktop", "desktop-fl"), ("android", "phone-1")):
@@ -371,7 +377,7 @@ async def camera() -> None:
         c.store.create(t)
         await asyncio.wait_for(c.run_task(t), 20)
         check(t.state == TaskState.COMPLETED and not llm
-              and used == [("camera.capture", {"mode": "photo", "delay_s": 5, "camera": "front"})]
+              and used == [("camera.capture", {"mode": "photo", "delay_s": 5})]
               and "Pictures/Zoro" in t.summary,
               f"{executor}: 'take a photo in 5 seconds' -> one camera.capture ({t.summary})")
 
