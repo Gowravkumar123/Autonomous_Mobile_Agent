@@ -254,7 +254,56 @@ async def unit_voice_relay() -> None:
           "a voice-started task is adopted by the app (steps, approvals, Stop)")
 
 
+async def unit_camera() -> None:
+    """camera.capture: the engine asks the open Zoro window for a capture (preview +
+    countdown happen there), saves what comes back; no window -> an honest error."""
+    import base64
+    import websockets
+    home = Path(tempfile.mkdtemp(prefix="zoro-cam-"))
+    eng = Engine(home=home)
+    eng.camera_dir = home / "Pictures" / "Zoro"
+    specs = await eng.local_tools.list()
+    check(any(s["name"] == "camera.capture" for s in specs), "the PC offers camera.capture")
+    r = await eng.local_tools.call("camera.capture", {"mode": "photo", "delay_s": 0})
+    check(not r["ok"] and "window" in r["error"], f"no Zoro window -> says so ({r})")
+    eport = await eng.start()
+    try:
+        async with websockets.connect(f"ws://127.0.0.1:{eport}/?token={eng.token}",
+                                      max_size=None) as ws:
+            await ws.recv()                                        # hello
+            asked: list[dict] = []
+
+            async def window():
+                while True:
+                    m = json.loads(await ws.recv())
+                    if m.get("type") != "camera_capture":
+                        continue
+                    asked.append(m)
+                    if m["mode"] == "photo":
+                        await ws.send(json.dumps({"type": "camera_result", "id": m["id"],
+                                                  "ok": True, "mime": "image/jpeg",
+                                                  "data": base64.b64encode(b"\xff\xd8JPEG").decode()}))
+                    else:
+                        await ws.send(json.dumps({"type": "camera_result", "id": m["id"],
+                                                  "ok": False, "error": "cancelled by the user"}))
+            w = asyncio.create_task(window())
+            r = await asyncio.wait_for(eng.local_tools.call(
+                "camera.capture", {"mode": "photo", "delay_s": 5}), 10)
+            saved = list(eng.camera_dir.glob("*.jpg"))
+            check(r["ok"] and asked[0]["delay_s"] == 5 and len(saved) == 1
+                  and saved[0].read_bytes() == b"\xff\xd8JPEG",
+                  f"photo: window asked with the 5 s countdown, file saved ({r.get('text')})")
+            r = await asyncio.wait_for(eng.local_tools.call(
+                "camera.capture", {"mode": "video", "delay_s": 0, "duration_s": 999}), 10)
+            check(not r["ok"] and "cancelled" in r["error"] and asked[1]["duration_s"] == 60,
+                  f"video: length capped at 60 s; Cancel in the window -> not saved ({r})")
+            w.cancel()
+    finally:
+        await eng.stop()
+
+
 async def main() -> None:
+    await unit_camera()
     await unit_voice_relay()
     await unit_result_once()
     await unit_own_desktop()

@@ -34,6 +34,11 @@ class AgentWebSocketClient(
         fun onAskUser(request: JSONObject)
         /** Status / summary pushes for the UI. */
         fun onStatus(message: JSONObject)
+        /** Tools this phone offers the server ({"tools": [spec…]}), e.g. camera.capture. */
+        fun onTools(): JSONObject = JSONObject().put("tools", org.json.JSONArray())
+        /** Run one of those tools; return {"ok": true, "text": …} or {"ok": false, "error": …}. */
+        fun onTool(name: String, args: JSONObject): JSONObject =
+            JSONObject().put("ok", false).put("error", "unknown tool $name")
     }
 
     // Longer ping interval tolerates mobile-network jitter to the cloud backend (a 20s
@@ -152,10 +157,26 @@ class AgentWebSocketClient(
         Thread(r, "agent-device-work").apply { isDaemon = true }
     }
 
+    /** Tools (the camera's countdown + capture can take a minute) never hold up observe/act. */
+    private val toolWork = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "agent-tool-work").apply { isDaemon = true }
+    }
+
     private fun dispatch(ws: WebSocket, msg: JSONObject) {
         val type = msg.optString("type")
         val rid = if (msg.has("rid")) msg.optInt("rid") else null
         when (type) {
+            "tools" -> reply(ws, rid, try { handler.onTools() } catch (e: Exception) {
+                JSONObject().put("tools", org.json.JSONArray()) })
+            "tool" -> toolWork.execute {
+                val payload = try {
+                    handler.onTool(msg.optString("name"), msg.optJSONObject("args") ?: JSONObject())
+                } catch (e: Exception) {
+                    Log.e(TAG, "tool ${msg.optString("name")} failed", e)
+                    JSONObject().put("ok", false).put("error", e.message ?: "tool failed")
+                }
+                reply(ws, rid, payload)
+            }
             "observe", "act", "handoff" -> work.execute {
                 try {
                     val payload = when (type) {

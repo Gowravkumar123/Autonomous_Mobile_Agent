@@ -116,6 +116,72 @@ _GENERIC_PLAY = re.compile(r"^(?:a\s+|some\s+|any\s+|me\s+)*(?:song|songs|music|
                            r"nice song|good music|something)$", re.I)
 SIDE_KINDS = {"volume", "media", "tabs"}
 
+# "take a photo in 5 seconds", "take a selfie", "record a 10 second video",
+# "click a picture with the back camera after ten seconds".
+_CAM_VERB = re.compile(r"^(?:take|click|capture|snap|shoot|record|make|start recording|"
+                       r"film|get)\b", re.I)
+_CAM_PHOTO = re.compile(r"\b(?:photo|photos|picture|pic|pics|selfie|snap|snapshot)\b", re.I)
+_CAM_VIDEO = re.compile(r"\b(?:video|videos|clip|recording)\b|^(?:start\s+)?record(?:ing)?\b", re.I)
+_CAM_NOT = re.compile(r"\b(?:screen|screenshot|screen ?shot|window|page|tab|of (?:the|this|that|my) "
+                      r"(?:screen|page|website|document|file|design))\b", re.I)
+_NUM_WORDS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+              "seven": 7, "eight": 8, "nine": 9, "ten": 10, "fifteen": 15, "twenty": 20,
+              "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "a": 1, "an": 1}
+_NUM = r"(\d{1,3}|" + "|".join(sorted(_NUM_WORDS, key=len, reverse=True)) + r")"
+_SECS = r"\s*-?\s*(?:s|sec|secs|second|seconds)\b"
+_MINS = r"\s*-?\s*(?:min|mins|minute|minutes)\b"
+
+
+def _num(s: str) -> int:
+    return int(s) if s.isdigit() else _NUM_WORDS.get(s.lower(), 0)
+
+
+def _camera(t: str) -> Optional["Command"]:
+    """A photo / video request -> Command("camera", "photo|video:delay:duration:front|back")."""
+    if len(t) > 120 or not _CAM_VERB.match(t) or _CAM_NOT.search(t):
+        return None
+    video = bool(_CAM_VIDEO.search(t))
+    if not video and not _CAM_PHOTO.search(t):
+        return None
+    delay, duration = None, None
+    # "in 5 seconds", "after ten sec", "with a 5 second timer", "5 sec timer", "timer of 10"
+    m = re.search(rf"\b(?:in|after|wait)\s+{_NUM}{_SECS}", t, re.I) or \
+        re.search(rf"\b{_NUM}{_SECS}\s*(?:timer|delay|countdown)", t, re.I) or \
+        re.search(rf"\b(?:timer|delay|countdown)\s+(?:of\s+)?{_NUM}", t, re.I)
+    if m:
+        delay = _num(m.group(1))
+    if video:
+        rest = t[:m.start()] + t[m.end():] if m else t
+        d = re.search(rf"\b{_NUM}{_MINS}", rest, re.I)
+        if d:
+            duration = _num(d.group(1)) * 60
+        else:
+            d = re.search(rf"\b{_NUM}{_SECS}", rest, re.I)
+            if d:
+                duration = _num(d.group(1))
+    elif delay is None:
+        d = re.search(rf"\b{_NUM}{_SECS}", t, re.I)            # "take a photo 5 sec"
+        if d:
+            delay = _num(d.group(1))
+    if re.search(r"\b(?:immediately|right away|instantly|no timer|without (?:a )?timer)\b",
+                 t, re.I) and delay is None:
+        delay = 0
+    delay = 3 if delay is None else max(0, min(30, delay))
+    duration = 10 if duration is None else max(1, min(60, duration))
+    back = re.search(r"\b(?:back|rear|main)\s+camera\b", t, re.I)
+    facing = "back" if back else "front"
+    mode = "video" if video else "photo"
+    return Command("camera", f"{mode}:{delay}:{duration if video else 0}:{facing}",
+                   needs_device=True)
+
+
+def camera_args(arg: str) -> dict:
+    mode, delay, duration, facing = (arg.split(":") + ["", "", "", ""])[:4]
+    out = {"mode": mode or "photo", "delay_s": int(delay or 3), "camera": facing or "front"}
+    if out["mode"] == "video":
+        out["duration_s"] = int(duration or 10)
+    return out
+
 
 def _control(t: str) -> Optional["Command"]:
     m = _VOL_SET.match(t)
@@ -221,7 +287,7 @@ def parse(prompt: str) -> Optional[Command]:
     if chat_question(re.sub(r"^\W*(?:i meant|i mean|actually)\b[\s,.]*", "", prompt or "",
                             flags=re.I)):
         return Command("chat", (prompt or "").strip(), needs_device=False)
-    c = _control(t)
+    c = _control(t) or _camera(t)
     if c is not None:
         return c
     m = _WEATHER.match(t)

@@ -321,7 +321,93 @@ async def instant_controls() -> None:
           "play: the title that matches what was asked wins (else YouTube's first)")
 
 
+async def camera() -> None:
+    """'take a photo in 5 seconds' / 'record a 10 second video' -> one camera.capture call on
+    the user's device (desktop OR phone), no model calls; never a screenshot."""
+    from app.agent.fastlane import camera_args
+    cases = {
+        "take a photo": "photo:3:0:front",
+        "Take a photo in 5 seconds": "photo:5:0:front",
+        "take a photo 10 sec": "photo:10:0:front",
+        "Hey Zoro, take a selfie": "photo:3:0:front",
+        "can you take a picture after ten seconds": "photo:10:0:front",
+        "take a pic with a 5 second timer": "photo:5:0:front",
+        "click a photo with the back camera": "photo:3:0:back",
+        "record a 10 second video": "video:3:10:front",
+        "take a video for 30 seconds": "video:3:30:front",
+        "record a video in 5 seconds for 20 seconds": "video:5:20:front",
+        "record a 2 minute video": "video:3:60:front",
+        "take a photo right away": "photo:0:0:front",
+    }
+    got = {p: (lambda c: c.arg if c and c.kind == "camera" else None)(parse(p)) for p in cases}
+    check(got == cases, f"photo / video requests parse with timer + length ({got})")
+    for p in ("take a screenshot", "take a photo of my screen", "take me to google",
+              "take a shot of espresso"):
+        c = parse(p)
+        check(c is None or c.kind != "camera", f"not a camera request: {p!r}")
+    check(camera_args("video:5:20:back") == {"mode": "video", "delay_s": 5, "duration_s": 20,
+                                             "camera": "back"}
+          and camera_args("photo:3:0:front") == {"mode": "photo", "delay_s": 3, "camera": "front"},
+          "camera args for the device tool")
+
+    for executor, dev_id in (("desktop", "desktop-fl"), ("android", "phone-1")):
+        c, dev, calls, llm = await make()
+        if dev_id != "desktop-fl":
+            phone = FakeDesktop(dev_id)
+            phone.kind = "android"
+            c.devices.add(phone)                             # type: ignore[arg-type]
+        used: list = []
+
+        async def dev_tools(task):
+            return [{"name": "camera.capture"}]
+
+        async def dev_call(task, name, args, _u=used):
+            _u.append((name, args))
+            return {"ok": True, "text": "Took a photo; saved to Pictures/Zoro/zoro-1.jpg"}
+        c._device_tools, c._call_device_tool = dev_tools, dev_call
+        c._choose_executor = lambda task, _e=executor: _e
+        t = Task(prompt="take a photo in 5 seconds", executor=executor, device_id=dev_id,
+                 owner=dev_id)
+        c.store.create(t)
+        await asyncio.wait_for(c.run_task(t), 20)
+        check(t.state == TaskState.COMPLETED and not llm
+              and used == [("camera.capture", {"mode": "photo", "delay_s": 5, "camera": "front"})]
+              and "Pictures/Zoro" in t.summary,
+              f"{executor}: 'take a photo in 5 seconds' -> one camera.capture ({t.summary})")
+
+    # The model reaching for the camera when the user never asked: needs a yes.
+    c, dev, calls, llm = await make()
+    asked: list = []
+
+    async def dev_tools2(task):
+        return [{"name": "camera.capture"}]
+
+    async def dev_call2(task, name, args):
+        return {"ok": True, "text": "Took a photo"}
+
+    async def pause(task, device, decision, action, screen):
+        asked.append(decision.reason)
+        return "denied", None
+    c._device_tools, c._call_device_tool, c._approval_pause = dev_tools2, dev_call2, pause
+    from app.mobile.schema import ActionType, AgentAction
+    t = Task(prompt="check my email", executor="desktop", device_id="desktop-fl",
+             owner="desktop-fl")
+    c.store.create(t)
+    await c.run_tool(t, AgentAction(type=ActionType.CALL_TOOL, tool="camera.capture",
+                                    args={"mode": "photo"}, thought="x"), None)
+    check(asked and "camera" in asked[0] and not t.tool_results[-1]["ok"],
+          f"model-invoked camera without the user asking -> approval first ({asked})")
+    asked.clear()
+    t2 = Task(prompt="take a selfie and send it to mom", executor="desktop",
+              device_id="desktop-fl", owner="desktop-fl")
+    c.store.create(t2)
+    await c.run_tool(t2, AgentAction(type=ActionType.CALL_TOOL, tool="camera.capture",
+                                     args={"mode": "photo"}, thought="x"), None)
+    check(not asked and t2.tool_results[-1]["ok"], "the user asked for a selfie -> no extra approval")
+
+
 async def main() -> None:
+    await camera()
     await instant_controls()
     canva_first_step()
     await questions()

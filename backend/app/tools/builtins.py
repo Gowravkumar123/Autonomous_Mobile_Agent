@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import html
 import ipaddress
+import os
 import re
 import socket
 import time
@@ -185,19 +186,49 @@ async def fetch_text(url: str, max_chars: int = 6000, allow_private: bool = Fals
         raise ToolError("too many redirects")
 
 
-async def web_fetch(args: dict, *, allow_private: bool = False) -> ToolResult:
+# Text a script replaces once it loads: the real content isn't in the HTML.
+_PLACEHOLDER = re.compile(r"(?:^|\n)\s*(?:loading\s*(?:\.\.\.|…)|loading data|please wait\s*"
+                          r"(?:\.\.\.|…)?|please enable javascript|you need to enable javascript|"
+                          r"javascript is (?:required|disabled))\s*(?:\n|$)", re.I)
+
+
+def _body(title: str, text: str) -> str:
+    return text.replace(title, "", 1).strip() if title else text.strip()
+
+
+async def web_fetch(args: dict, *, allow_private: bool = False, render=None) -> ToolResult:
     t0 = time.monotonic()
-    url, title, text = await fetch_text(args["url"], int(args.get("max_chars") or 6000),
-                                        allow_private)
-    body = text.replace(title, "", 1).strip() if title else text.strip()
-    if len(body) < 200:
-        # Live (ticker.finology.in): only the page title came back — the article is drawn
-        # by script or hidden behind a bot check. Reported as "ok", the model kept
-        # re-fetching it hoping for more. Say plainly that it can't be read.
+    max_chars = int(args.get("max_chars") or 6000)
+    url, title, text = await fetch_text(args["url"], max_chars, allow_private)
+    rendered = False
+    thin = len(_body(title, text)) < 200
+    if thin or _PLACEHOLDER.search(text):
+        # Live (ticker.finology.in): only the page title came back; investorgain's GMP
+        # table said "Loading..." — the content is drawn by script. Render it once in a
+        # real (headless, honest) browser and read that.
+        if render is None and os.getenv("WEB_RENDER", "1") != "0":
+            from .render import render_html as render
+        if render is not None:
+            try:
+                final, html = await render(url, allow_private=allow_private)
+            except ToolError:
+                if thin:
+                    raise
+                final, html = "", ""                     # keep what the plain fetch got
+            if html:
+                r_title, r_text = await asyncio.get_running_loop().run_in_executor(
+                    None, _html_to_text, html)
+                if thin or len(_body(r_title, r_text)) >= len(_body(title, text)) * 0.8:
+                    url, title, text = final, r_title or title, r_text[:max_chars]
+                    rendered = True
+    if len(_body(title, text)) < 200:
+        # Still nothing (or no renderer): reported as "ok", the model kept re-fetching it
+        # hoping for more. Say plainly that it can't be read.
         raise ToolError("the page has no readable text (it is loaded by script or blocked) "
                         "— use a different source")
     return ToolResult(True, f"{title}\n{url}\n\n{text}".strip(),
-                      {"url": url, "title": title}, elapsed_s=time.monotonic() - t0)
+                      {"url": url, "title": title, "rendered": rendered},
+                      elapsed_s=time.monotonic() - t0)
 
 
 _DDG_RESULT = re.compile(

@@ -211,9 +211,11 @@ function setupVoice() {
                                               // app updates must take effect (no stale frame code)
                                               'cache-control': 'no-store' } });
   });
-  // Microphone: only for Zoro's own window, and audio only (never camera / screen).
+  // Microphone + camera: only for Zoro's own window (never screen capture). The page opens
+  // the camera only for a "take a photo / video" request, with a visible preview + countdown.
   const ok = (wc, perm, details) => wc === (win && win.webContents) && perm === 'media' &&
-    (!details || !details.mediaTypes || details.mediaTypes.every((t) => t === 'audio'));
+    (!details || !details.mediaTypes ||
+     details.mediaTypes.every((t) => t === 'audio' || t === 'video'));
   session.defaultSession.setPermissionRequestHandler((wc, perm, cb, details) => cb(ok(wc, perm, details)));
   session.defaultSession.setPermissionCheckHandler((wc, perm) =>
     perm === 'media' ? wc === (win && win.webContents) : false);

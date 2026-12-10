@@ -63,6 +63,9 @@
     send(c);
   });
 
+  // ------------------------------------------------------------------ camera
+  const camera = window.createZoroCamera({ send, show: () => window.zoro.show() });
+
   // ------------------------------------------------------------------ voice
   const voice = window.createZoroVoice({
     sendJson: send,
@@ -158,6 +161,8 @@
       case 'voiceprint': return renderVoiceprint(ev.clips || 0);
       case 'error': return onError(ev);
       case 'voice': return voice.onServerEvent(ev.event);
+      case 'camera_capture': return camera.start(ev);
+      case 'camera_cancel': return camera.cancel(ev.id);
     }
   }
 

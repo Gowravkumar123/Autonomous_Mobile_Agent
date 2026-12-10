@@ -22,6 +22,7 @@ Local protocol (JSON over ws://127.0.0.1:<port>/?token=<token>):
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -95,19 +96,35 @@ TABS_SPEC = {
 }
 
 
+CAMERA_SPEC = {
+    "name": "camera.capture",
+    "description": "Take a photo or record a video with this device's camera, after a visible "
+                   "countdown (the user sees the preview). Only when the user asks for a "
+                   "photo/selfie/video.",
+    "input_schema": {"type": "object", "properties": {
+        "mode": {"type": "string", "enum": ["photo", "video"]},
+        "delay_s": {"type": "integer", "minimum": 0, "maximum": 30},
+        "duration_s": {"type": "integer", "minimum": 1, "maximum": 60},
+        "camera": {"type": "string", "enum": ["front", "back"]}},
+        "required": ["mode"], "additionalProperties": False},
+    "read_only": False,
+}
+
+
 class LocalTools:
     """Tools that run on this PC: the Canva connector (its sign-in stays here) and pc.run
     (approved PowerShell/Python, run in the Zoro workspace)."""
 
-    def __init__(self, canva, workspace: Path | None = None, desktop=None):
+    def __init__(self, canva, workspace: Path | None = None, desktop=None, camera=None):
         self.canva = canva
         self.workspace = workspace or (HOME / "workspace")
         self.desktop = desktop            # () -> WindowsDesktop (Zoro's browser lives there)
+        self.camera = camera              # async (args) -> result: the app's webcam capture
 
     async def list(self) -> list[dict]:
         from .pccontrol import MEDIA_SPEC, VOLUME_SPEC
         from .pcrun import SPEC
-        specs = [SPEC, VOLUME_SPEC, MEDIA_SPEC, TABS_SPEC]
+        specs = [SPEC, VOLUME_SPEC, MEDIA_SPEC, TABS_SPEC] + ([CAMERA_SPEC] if self.camera else [])
         try:
             specs += await self.canva.tools()
         except Exception as e:                       # noqa: BLE001 — never break the link
@@ -117,6 +134,10 @@ class LocalTools:
     async def call(self, name: str, args: dict) -> dict:
         if name.startswith("canva."):
             return await self.canva.call(name, args)
+        if name == "camera.capture":
+            if self.camera is None:
+                return {"ok": False, "error": "no camera on this PC"}
+            return await self.camera(args)
         if name in ("pc.volume", "pc.media"):
             from . import pccontrol
             loop = asyncio.get_running_loop()
@@ -200,7 +221,10 @@ class Engine:
         from .canva import CanvaConnector
         self.canva = CanvaConnector(self.home)
         self.local_tools = LocalTools(self.canva, self.home / "workspace",
-                                      desktop=lambda: self.desktop)
+                                      desktop=lambda: self.desktop,
+                                      camera=self.camera_capture)
+        self._camera_pending: dict[str, asyncio.Future] = {}
+        self.camera_dir = Path.home() / "Pictures" / "Zoro"      # where captures are saved
         self.voice = None                  # VoiceRelay while a voice conversation streams
         self._voice_ws = None              # the window that owns that stream
         self.task_id = ""
@@ -297,7 +321,8 @@ class Engine:
         for w in self.safety.workspaces:
             w.mkdir(parents=True, exist_ok=True)
         self.server_ws = await websockets.serve(self._ui_handler, "127.0.0.1", self.port,
-                                                max_size=4 * 1024 * 1024)
+                                                # room for a 60 s camera clip (base64)
+                                                max_size=48 * 1024 * 1024)
         self.port = self.server_ws.sockets[0].getsockname()[1]
         if self.paired:
             await self._start_agent()
@@ -601,6 +626,8 @@ class Engine:
             await self.stop_task()
         elif t == "permission":
             self._decide_permission(m.get("id", ""), m.get("decision", "deny"))
+        elif t == "camera_result":
+            self._camera_result(m)
         elif t == "approval":
             await self.agent.approve(m.get("task_id") or self.task_id, bool(m.get("approved")),
                                      "decided in the Zoro desktop app")
@@ -910,6 +937,60 @@ class Engine:
             return await asyncio.wait_for(asyncio.shield(fut), PERMISSION_TIMEOUT_S)
         except asyncio.TimeoutError:
             return "timeout"
+
+    # ------------------------------------------------------------------ camera
+    async def camera_capture(self, args: dict) -> dict:
+        """Photo/video from this PC's webcam. The Zoro window opens the camera only for this
+        request, shows the live preview and a countdown, and hands back the file; it's saved
+        under Pictures\\Zoro. Nothing leaves the PC."""
+        mode = "video" if str(args.get("mode", "photo")).lower() == "video" else "photo"
+        delay = max(0, min(30, int(args.get("delay_s", 3) or 0)))
+        duration = max(1, min(60, int(args.get("duration_s", 10) or 10))) if mode == "video" else 0
+        if not self.clients:
+            return {"ok": False, "error": "the Zoro window isn't open, so the camera can't be used"}
+        if self._camera_pending:
+            return {"ok": False, "error": "the camera is already taking a capture"}
+        rid = uuid.uuid4().hex[:12]
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._camera_pending[rid] = fut
+        self.safety.log({"event": "camera_capture", "mode": mode, "delay_s": delay,
+                         "duration_s": duration})
+        try:
+            await self.emit({"type": "camera_capture", "id": rid, "mode": mode,
+                             "delay_s": delay, "duration_s": duration})
+            res = await asyncio.wait_for(fut, delay + duration + 45)
+        except asyncio.TimeoutError:
+            await self.emit({"type": "camera_cancel", "id": rid})
+            return {"ok": False, "error": "the camera didn't respond"}
+        finally:
+            self._camera_pending.pop(rid, None)
+        if not res.get("ok"):
+            return {"ok": False, "error": str(res.get("error") or "capture failed")[:200]}
+        try:
+            data = base64.b64decode(str(res.get("data", "")), validate=True)
+        except (ValueError, TypeError):
+            return {"ok": False, "error": "the capture came back unreadable"}
+        if not data:
+            return {"ok": False, "error": "the capture was empty"}
+        ext = {"image/jpeg": "jpg", "image/png": "png", "video/webm": "webm",
+               "video/mp4": "mp4"}.get(str(res.get("mime", "")).split(";")[0],
+                                       "jpg" if mode == "photo" else "webm")
+        folder = self.camera_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = f"zoro-{time.strftime('%Y%m%d-%H%M%S')}"
+        path, n = folder / f"{stem}.{ext}", 1
+        while path.exists():                       # two captures in the same second
+            n += 1
+            path = folder / f"{stem}-{n}.{ext}"
+        path.write_bytes(data)
+        what = "photo" if mode == "photo" else f"{duration}-second video"
+        # The short name only: the full path carries the Windows user name to the server.
+        return {"ok": True, "text": f"Took a {what}; saved to Pictures\\Zoro\\{path.name}"}
+
+    def _camera_result(self, m: dict) -> None:
+        fut = self._camera_pending.get(str(m.get("id", "")))
+        if fut is not None and not fut.done():
+            fut.set_result(m)
 
     def _decide_permission(self, rid: str, decision: str) -> None:
         entry = self._perm_requests.pop(rid, None)

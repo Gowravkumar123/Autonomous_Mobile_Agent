@@ -91,6 +91,11 @@ def _call_key(name: str, args: dict) -> str:
     return f"{name}|{json.dumps(core, sort_keys=True, default=str)}"
 
 
+# The user asked for a capture in their own words -> the camera tool needs no extra yes.
+_ASKED_FOR_CAMERA = re.compile(r"\b(?:photo|photos|picture|pic|pics|selfie|snapshot|video|"
+                               r"videos|record|recording|camera)\b", re.I)
+
+
 def research_calls(task: Task) -> int:
     """How many tool calls a research task has made (0 if it also did UI work)."""
     calls = 0
@@ -348,10 +353,11 @@ class AgentController:
                 self._emit(task)                         # persist the final usage
 
     async def _device_tools(self, task: Task) -> list[dict]:
-        """Tools the task's DESKTOP offers (its Canva connector). Cached per device; a
-        desktop without them (or an older one that doesn't answer) costs one short wait,
-        then is remembered as having none for a while."""
-        if task.executor != "desktop" and not task.device_id.startswith("desktop-"):
+        """Tools the task's device offers: a desktop's Canva connector / pc.* / camera, a
+        phone's camera. Cached per device; a device without them (or an older one that
+        doesn't answer) costs one short wait, then is remembered as having none for a while."""
+        desktop = task.executor == "desktop" or task.device_id.startswith("desktop-")
+        if not task.device_id:
             return []
         hit = self._dev_tools.get(task.device_id)
         if hit and time.monotonic() - hit[0] < (300 if hit[1] else 120):
@@ -360,9 +366,10 @@ class AgentController:
         specs: list[dict] = []
         if device is not None:
             try:
-                payload = await device.request("tools", timeout=8.0)
+                payload = await device.request("tools", timeout=8.0 if desktop else 3.0)
+                allowed = ("canva.", "pc.", "camera.") if desktop else ("camera.",)
                 specs = [x for x in (payload or {}).get("tools") or []
-                         if isinstance(x, dict) and str(x.get("name", "")).startswith(("canva.", "pc."))]
+                         if isinstance(x, dict) and str(x.get("name", "")).startswith(allowed)]
             except Exception as e:                       # noqa: BLE001
                 log.info("device %s offers no tools (%s)", task.device_id, type(e).__name__)
         self._dev_tools[task.device_id] = (time.monotonic(), specs)
@@ -379,11 +386,11 @@ class AgentController:
                         "this task needs the user — ask them first (use ask_user)"}
         device = await self._await_device(task)
         if device is None:
-            return {"ok": False, "error": "desktop not connected"}
+            return {"ok": False, "error": "device not connected"}
         try:
             res = await device.request("tool", timeout=200.0, name=name, args=args)
         except (RuntimeError, OSError, asyncio.TimeoutError) as e:
-            return {"ok": False, "error": f"desktop tool failed ({type(e).__name__})"}
+            return {"ok": False, "error": f"device tool failed ({type(e).__name__})"}
         res = res if isinstance(res, dict) else {"ok": False, "error": "bad reply"}
         if res.get("halt"):
             task.cancel_requested = True
@@ -435,7 +442,9 @@ class AgentController:
         if cmd is None or self.tools is None:
             return False
         on_desktop = task.executor == "desktop" or task.device_id.startswith("desktop-")
-        if cmd.needs_device and not on_desktop:
+        # A phone runs the camera fast lane too (its own camera); other device commands
+        # are desktop-only.
+        if cmd.needs_device and not on_desktop and not (cmd.kind == "camera" and task.device_id):
             return False
         task.goal, task.skill = task.goal or task.prompt, task.skill or "generic"
         task.plan = {"weather": ["Get the weather with weather.current"],
@@ -445,6 +454,7 @@ class AgentController:
                      "chat": ["Answer directly"],
                      "volume": ["Set the volume (pc.volume)"], "media": ["Media key (pc.media)"],
                      "tabs": ["Close Zoro's tabs (pc.tabs)"],
+                     "camera": ["Countdown, then capture (camera.capture)"],
                      "canva_design": ["Make it with Canva (canva.make-design)",
                                       "Open the new design"]}[cmd.kind]
         task.log("note", f"fast lane: {cmd.kind} {cmd.arg!r}")
@@ -522,8 +532,9 @@ class AgentController:
         device = await self._await_device(task)
         if device is None:
             return hand_over("desktop not connected")
-        if cmd.kind in fastlane.SIDE_KINDS:
-            name, args = self._control_call(cmd)
+        if cmd.kind in fastlane.SIDE_KINDS or cmd.kind == "camera":
+            name, args = (("camera.capture", fastlane.camera_args(cmd.arg))
+                          if cmd.kind == "camera" else self._control_call(cmd))
             if name not in {x["name"] for x in await self._device_tools(task)}:
                 return hand_over(f"this desktop has no {name}")
             res = await self._call_device_tool(task, name, args)
@@ -795,7 +806,7 @@ class AgentController:
                                     "not fetched again; use it, don't request it again] " + body,
                               cached=True)
 
-        if spec is None and name.startswith(("canva.", "pc.")) and \
+        if spec is None and name.startswith(("canva.", "pc.", "camera.")) and \
                 name in {x["name"] for x in await self._device_tools(task)}:
             # A desktop tool: Canva (the user's own sign-in) or pc.run (approved code).
             if name == "pc.run":
@@ -812,6 +823,17 @@ class AgentController:
                 if task.cancel_requested or outcome != "approved":
                     return record(False, "the user did not approve running this code"
                                   + (" (no answer in time)" if outcome == "expired" else ""),
+                                  error="not approved")
+                task.approvals_granted += 1
+                task.set_state(TaskState.RUNNING)
+            if name.startswith("camera.") and not _ASKED_FOR_CAMERA.search(task.prompt or ""):
+                # The user didn't ask for a photo/video: the camera only opens with a yes.
+                what = "record a video" if args.get("mode") == "video" else "take a photo"
+                decision = PolicyDecision(False, action, True, 3, f"Use your camera to {what}")
+                device = (self.devices.get(task.device_id) if task.device_id else None)
+                outcome, _ = await self._approval_pause(task, device, decision, action, screen)
+                if task.cancel_requested or outcome != "approved":
+                    return record(False, "the user did not allow the camera",
                                   error="not approved")
                 task.approvals_granted += 1
                 task.set_state(TaskState.RUNNING)

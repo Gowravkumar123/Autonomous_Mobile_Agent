@@ -463,8 +463,70 @@ async def web_search_fallback() -> None:
         searxng_url="http://127.0.0.1:8888")
     check(not r.ok and "no results" in r.error, "web.search: SearXNG down too -> clear error")
 
+async def script_pages() -> None:
+    """A page drawn by JavaScript (live: finology gave only its title) is rendered once in
+    headless Chromium and read; the page's own scripts still can't reach private
+    addresses; a bot check is reported as blocked, never worked around."""
+    import http.server
+    import threading
+    from app.tools import builtins as b
+    from app.tools import render
+    from app.tools.base import ToolError
+
+    port = free_port()
+    page = ("<html><head><title>JS page</title></head><body><div id='app'></div><script>"
+            "document.getElementById('app').innerHTML='<p>'+'Rendered by script. '.repeat(30)+'</p>';"
+            f"fetch('http://localhost:{port}/secret').then(r=>r.text())"
+            ".then(t=>{document.title='LEAK '+t})"
+            ".catch(()=>{document.body.insertAdjacentHTML('beforeend','<p>private fetch blocked</p>')});"
+            "</script></body></html>").encode()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"s3cret" if self.path == "/secret" else page
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain" if self.path == "/secret" else "text/html")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    real_guard = b._assert_public
+
+    async def only_this_host(url, allow_private=False):     # "127.0.0.1" plays the public site
+        import urllib.parse as up
+        if up.urlparse(url).hostname != "127.0.0.1":
+            raise ToolError("refusing to fetch a non-public address")
+    b._assert_public = only_this_host
+    try:
+        r = await b.web_fetch({"url": f"http://127.0.0.1:{port}/"})
+        check(r.ok and r.structured.get("rendered") and "Rendered by script." in r.text,
+              f"script-drawn page: rendered and read ({r.text[:60]!r})")
+        check("private fetch blocked" in r.text and "LEAK" not in r.text,
+              "the page's own fetch to a private address was refused")
+
+        async def bot_check(url, allow_private=False):
+            raise ToolError("the site blocks automated readers (bot check) — use a different source")
+        try:
+            await b.web_fetch({"url": f"http://127.0.0.1:{port}/"}, render=bot_check)
+            ok = False
+        except ToolError as e:
+            ok = "bot check" in str(e)
+        # (the page above has text only after rendering, so the renderer is consulted)
+        check(ok, "a bot check is reported as blocked (no evasion)")
+    finally:
+        b._assert_public = real_guard
+        await render.close()
+        srv.shutdown()
+
+
 async def main():
     page_extraction()
+    await script_pages()
     await web_search_fallback()
     port = free_port()
     srv = subprocess.Popen([sys.executable, "-m", "tests.mcp_test_server", "--http", str(port)],

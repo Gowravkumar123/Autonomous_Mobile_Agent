@@ -186,6 +186,16 @@ class AgentAccessibilityService : AccessibilityService(), AgentWebSocketClient.H
         lastStatus = message.optString("message", message.toString())
     }
 
+    override fun onTools(): JSONObject = JSONObject().put("tools",
+        org.json.JSONArray().put(com.quantumleap.agent.ui.CameraCaptureActivity.SPEC))
+
+    override fun onTool(name: String, args: JSONObject): JSONObject = when (name) {
+        // Started from this (system-bound) service, so Android lets the camera screen open
+        // even while another app is in front.
+        "camera.capture" -> com.quantumleap.agent.ui.CameraCaptureActivity.capture(this, args)
+        else -> JSONObject().put("ok", false).put("error", "unknown tool $name")
+    }
+
     // ------------------------------------------------------------------ //
     // Called by the UI
     // ------------------------------------------------------------------ //
