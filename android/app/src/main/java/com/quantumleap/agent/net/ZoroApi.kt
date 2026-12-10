@@ -74,7 +74,7 @@ object ZoroApi {
 
     /** Fetch one task (prompt, goal, state, summary). */
     fun task(ctx: Context, id: String, done: (JSONObject?) -> Unit) {
-        val req = Request.Builder().url("${BuildConfig.BACKEND_HTTP_URL}/v1/tasks/$id")
+        val req = Request.Builder().url("${Auth.httpUrl(ctx)}/v1/tasks/$id")
             .withAuth(ctx).get().build()
         http.newCall(req).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = done(null)
@@ -119,7 +119,7 @@ object ZoroApi {
 
     private fun post(ctx: Context, path: String, body: JSONObject, auth: Boolean = true,
                      done: (Int, JSONObject?, String?) -> Unit) {
-        val b = Request.Builder().url("${BuildConfig.BACKEND_HTTP_URL}$path")
+        val b = Request.Builder().url("${Auth.httpUrl(ctx)}$path")
             .post(body.toString().toRequestBody(JSON))
         val req = (if (auth) b.withAuth(ctx) else b).build()
         http.newCall(req).enqueue(object : Callback {

@@ -64,7 +64,7 @@ class VoiceConversation(
         listener.onState("connecting")
         val token = Auth.token(ctx) ?: run { listener.onState("error:not paired"); running = false; return }
         val req = Request.Builder()
-            .url("${BuildConfig.BACKEND_WS_URL}/v1/voice/$sessionId?mode=$mode")
+            .url("${Auth.wsUrl(ctx)}/v1/voice/$sessionId?mode=$mode")
             .header("Authorization", "Bearer $token").build()
         ws = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {

@@ -266,7 +266,7 @@ class AgentForegroundService : Service() {
     }
 
     private fun stopTasks() {
-        val req = Request.Builder().url("${BuildConfig.BACKEND_HTTP_URL}/stop")
+        val req = Request.Builder().url("${com.quantumleap.agent.net.Auth.httpUrl(this)}/stop")
             .post("".toRequestBody("application/json".toMediaType())).withAuth(this).build()
         http.newCall(req).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {}
@@ -280,7 +280,7 @@ class AgentForegroundService : Service() {
     private fun speakThen(text: String, after: () -> Unit) {
         val body = JSONObject().put("text", text).toString()
             .toRequestBody("application/json".toMediaType())
-        val req = Request.Builder().url("${BuildConfig.BACKEND_HTTP_URL}/voice/tts").post(body)
+        val req = Request.Builder().url("${com.quantumleap.agent.net.Auth.httpUrl(this)}/voice/tts").post(body)
             .withAuth(this).build()
         http.newCall(req).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) { main.post { androidSpeakThen(text, after) } }

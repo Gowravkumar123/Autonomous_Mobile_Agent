@@ -41,6 +41,30 @@ object Auth {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_TOKEN).apply()
     }
 
+    /** The Zoro server this phone talks to: set at sign-in (e.g. the private Tailscale
+     *  address https://zoro.<tailnet>.ts.net), else the address the app was built with. */
+    fun httpUrl(ctx: Context): String =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("server", null)
+            ?.takeIf { it.isNotBlank() } ?: BuildConfig.BACKEND_HTTP_URL
+
+    fun wsUrl(ctx: Context): String =
+        httpUrl(ctx).replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
+
+    /** "zoro.x.ts.net" -> "https://zoro.x.ts.net" (no trailing slash). */
+    fun normalizeServer(raw: String): String {
+        val s = raw.trim().trimEnd('/')
+        if (s.isEmpty()) return ""
+        return if (s.startsWith("http://") || s.startsWith("https://")) s else "https://$s"
+    }
+
+    /** A different server: the old token means nothing there, so it is dropped. */
+    fun saveServer(ctx: Context, url: String) {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val norm = normalizeServer(url)
+        if (norm.isEmpty() || norm == httpUrl(ctx)) return
+        p.edit().putString("server", norm).remove(KEY_TOKEN).apply()
+    }
+
     /** The signed-in username, shown in Settings (the password is never stored). */
     fun user(ctx: Context): String =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("user", "") ?: ""
@@ -59,7 +83,7 @@ object Auth {
     fun pair(ctx: Context, code: String, done: (ok: Boolean, message: String) -> Unit) {
         val body = JSONObject().put("code", code.trim()).put("device_id", deviceId).toString()
             .toRequestBody("application/json".toMediaType())
-        val req = Request.Builder().url("${BuildConfig.BACKEND_HTTP_URL}/v1/devices/pair")
+        val req = Request.Builder().url("${httpUrl(ctx)}/v1/devices/pair")
             .post(body).build()
         http.newCall(req).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {

@@ -281,8 +281,13 @@ class MainActivity : AppCompatActivity() {
             background = round(panelC, 16, line)
         }
         card.addView(text("Sign in to Zoro", 22f, ink, bold = true))
-        card.addView(text("Your own Zoro server · ${BuildConfig.BACKEND_HTTP_URL.removePrefix("http://").removePrefix("https://")}",
-                          13f, muted), lp(top = 4, bottom = 16))
+        card.addView(text("Sign in to your own Zoro server.", 13f, muted), lp(top = 4, bottom = 16))
+        val server = field("Server, e.g. zoro.your-tailnet.ts.net").apply {
+            setText(Auth.httpUrl(this@MainActivity))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        card.addView(text("Server", 12f, muted))
+        card.addView(server, lp(top = 2, bottom = 10))
         val user = field("Username").apply { setText(Auth.user(this@MainActivity)) }
         val pass = field("Password", password = true).apply { imeOptions = EditorInfo.IME_ACTION_DONE }
         val code = field("6-digit pairing code").apply {
@@ -294,6 +299,11 @@ class MainActivity : AppCompatActivity() {
         lateinit var go: Button
         val submit = {
             signInNote.setTextColor(danger)
+            val srv = Auth.normalizeServer(server.text.toString())
+            if (srv.isNotEmpty()) {
+                Auth.saveServer(this, srv)
+                server.setText(Auth.httpUrl(this))
+            }
             if (useCode) {
                 val c = code.text.toString().trim()
                 if (c.length != 6) signInNote.text = "Enter the 6-digit code"
@@ -664,7 +674,7 @@ class MainActivity : AppCompatActivity() {
             text("Stops everything Zoro is doing on your devices.", 13f, muted),
             button("Stop everything", "danger") { stopAll(); show("chat") })
         section("About",
-            text("Server: ${BuildConfig.BACKEND_HTTP_URL}\nThis phone: ${Auth.deviceId}", 12f, muted))
+            text("Server: ${Auth.httpUrl(this)}\nThis phone: ${Auth.deviceId}", 12f, muted))
         settingsView.removeAllViews()
         settingsView.addView(col)
     }

@@ -15,7 +15,8 @@ import java.util.concurrent.TimeUnit
  * link does not abandon a running task.
  */
 class AgentWebSocketClient(
-    private val wsUrl: String,
+    /** The server address, read at every (re)connect: it can change at sign-in. */
+    private val wsUrl: () -> String,
     private val deviceId: String,
     private val handler: Handler,
     /** Returns the device bearer token (null until the phone is paired). */
@@ -102,7 +103,7 @@ class AgentWebSocketClient(
     @Synchronized
     private fun open() {
         val gen = ++generation
-        val builder = Request.Builder().url("$wsUrl/ws/device/$deviceId")
+        val builder = Request.Builder().url("${wsUrl()}/ws/device/$deviceId")
         val token = tokenProvider()
         if (!token.isNullOrBlank()) builder.header("Authorization", "Bearer $token")
         socket = client.newWebSocket(builder.build(), object : WebSocketListener() {

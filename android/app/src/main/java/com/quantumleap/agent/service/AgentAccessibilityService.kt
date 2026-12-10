@@ -45,7 +45,7 @@ class AgentAccessibilityService : AccessibilityService(), AgentWebSocketClient.H
         instance = this
         executor = ActionExecutor(this)
         val deviceId = Auth.deviceId
-        ws = AgentWebSocketClient(BuildConfig.BACKEND_WS_URL, deviceId, this,
+        ws = AgentWebSocketClient({ Auth.wsUrl(this) }, deviceId, this,
                                   tokenProvider = { Auth.token(this) }).also { it.connect() }
         AgentForegroundService.keepAlive(this)   // keep the process alive + enable background voice
         lastStatus = if (Auth.isPaired(this)) "Connected. Waiting for a task."

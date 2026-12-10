@@ -58,7 +58,7 @@ class EventStream(private val ctx: Context, private val listener: Listener) {
         val token = Auth.token(ctx)
         if (token.isNullOrBlank()) { listener.onLink(false, true); return }
         val gen = ++generation
-        val req = Request.Builder().url("${BuildConfig.BACKEND_WS_URL}/ws/events")
+        val req = Request.Builder().url("${Auth.wsUrl(ctx)}/ws/events")
             .header("Authorization", "Bearer $token").build()
         socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
