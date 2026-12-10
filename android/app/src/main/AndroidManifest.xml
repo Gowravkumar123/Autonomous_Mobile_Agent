@@ -34,6 +34,8 @@
         <activity
             android:name=".ui.MainActivity"
             android:launchMode="singleTask"
+            android:theme="@style/Theme.Material3.DayNight.NoActionBar"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
