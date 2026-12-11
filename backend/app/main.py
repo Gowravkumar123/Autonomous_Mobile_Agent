@@ -738,7 +738,8 @@ def _voice_backend(owner: str, device_id: str):
 
     async def verify(pcm: bytes):
         """Similarity to the owner's voiceprint (None: no voiceprint / clip too short)."""
-        vp = _voiceprints().get(owner)
+        store = _voiceprints()
+        vp = store.get(store.account())          # one voiceprint for the account
         if vp is None:
             return None
         from .voice import speaker
@@ -796,17 +797,19 @@ async def voiceprint_add(body: VoiceprintClip, p: Principal = Depends(principal)
     e = await asyncio.get_running_loop().run_in_executor(None, speaker.embed, pcm)
     if e is None:
         raise HTTPException(400, "clip too short")
-    return {"ok": True, "clips": _voiceprints().add(p.sub, e)}
+    store = _voiceprints()
+    return {"ok": True, "clips": store.add(store.account(), e)}
 
 
 @app.get("/v1/voice/voiceprint")
 async def voiceprint_status(p: Principal = Depends(principal)):
-    return {"clips": _voiceprints().clips(p.sub)}
+    store = _voiceprints()
+    return {"clips": store.clips(store.account())}
 
 
 @app.delete("/v1/voice/voiceprint")
 async def voiceprint_clear(p: Principal = Depends(principal)):
-    _voiceprints().clear(p.sub)
+    _voiceprints().clear_all()
     return {"ok": True}
 
 

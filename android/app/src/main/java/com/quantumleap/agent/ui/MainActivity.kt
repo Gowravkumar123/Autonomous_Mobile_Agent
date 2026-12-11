@@ -678,6 +678,23 @@ class MainActivity : AppCompatActivity() {
             text("Say \"Hey Zoro\" to start talking hands-free, like on the desktop. It works " +
                 "offline: the phone listens only for those words, and nothing is sent until you " +
                 "say them. Uses some battery while on.", 13f, muted), wakeState, wakeBtn)
+        // ---- Only my voice ----
+        val vpState = text("Checking…", 13f, muted)
+        val vpRecord = button("Record a sample", "primary") { recordVoiceSample(vpState) }
+        val vpForget = button("Forget my voice") {
+            ZoroApi.voiceprintClear(this) { ok -> ui.post {
+                toast(if (ok) "Voice forgotten — Zoro answers anyone again" else "Couldn't reach the server")
+                showVoiceprint(vpState) } }
+        }
+        val vpRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        vpRow.addView(vpRecord)
+        vpRow.addView(vpForget, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
+        section("Only my voice",
+            text("Zoro listens only to you in voice conversations; other people's speech is " +
+                "ignored and never transcribed. Your voiceprint is shared with the desktop app. " +
+                "Add 3 samples recorded on this phone for the best results. Only numbers are " +
+                "kept, never the recording.", 13f, muted), vpState, vpRow)
+        showVoiceprint(vpState)
         section("Emergency stop",
             text("Stops everything Zoro is doing on your devices.", 13f, muted),
             button("Stop everything", "danger") { stopAll(); show("chat") })
@@ -685,6 +702,66 @@ class MainActivity : AppCompatActivity() {
             text("Server: ${Auth.httpUrl(this)}\nThis phone: ${Auth.deviceId}", 12f, muted))
         settingsView.removeAllViews()
         settingsView.addView(col)
+    }
+
+    // ------------------------------------------------------------------ voiceprint
+    private fun showVoiceprint(label: TextView) {
+        ZoroApi.voiceprintClips(this) { n -> ui.post {
+            label.setTextColor(if ((n ?: 0) > 0) accent else muted)
+            label.text = when {
+                n == null -> "Couldn't reach the server."
+                n == 0 -> "Off — Zoro answers anyone who talks to it."
+                else -> "On — $n sample${if (n == 1) "" else "s"}. Zoro answers only your voice."
+            }
+        } }
+    }
+
+    private val SAMPLE_LINE = "Hey Zoro, what's the weather in Hyderabad today? Then play a " +
+        "Telugu song and remind me to call home at seven."
+
+    /** Record ~6 s of the user reading a sentence (16 kHz mono PCM16) and add it. The
+     *  "Hey Zoro" listener is paused meanwhile (one app can't share the mic with itself). */
+    @android.annotation.SuppressLint("MissingPermission")   // checked just below
+    private fun recordVoiceSample(label: TextView) {
+        if (!hasMic()) { askMic(); return }
+        val prefs = getSharedPreferences("agent", MODE_PRIVATE)
+        val wakeWasOn = prefs.getBoolean("wake_on", false)
+        if (wakeWasOn) AgentForegroundService.wakeOff(this)
+        label.setTextColor(ink)
+        label.text = "Read aloud now:\n\"$SAMPLE_LINE\""
+        Thread {
+            var pcm: ByteArray? = null
+            var err: String? = null
+            try {
+                Thread.sleep(if (wakeWasOn) 600 else 200)        // let the listener let go
+                val rate = 16000
+                val min = android.media.AudioRecord.getMinBufferSize(rate,
+                    android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT)
+                val rec = android.media.AudioRecord(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    rate, android.media.AudioFormat.CHANNEL_IN_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate))
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(3200)
+                rec.startRecording()
+                val end = System.currentTimeMillis() + 7000
+                while (System.currentTimeMillis() < end) {
+                    val n = rec.read(buf, 0, buf.size)
+                    if (n > 0) out.write(buf, 0, n)
+                    val left = ((end - System.currentTimeMillis()) / 1000).toInt() + 1
+                    ui.post { label.text = "Read aloud now ($left s):\n\"$SAMPLE_LINE\"" }
+                }
+                rec.stop(); rec.release()
+                pcm = out.toByteArray()
+            } catch (e: Exception) { err = e.message ?: "the microphone failed" }
+            if (wakeWasOn) ui.post { AgentForegroundService.wakeOn(this) }
+            val audio = pcm
+            if (audio == null) { ui.post { label.text = "Recording failed: $err" }; return@Thread }
+            ui.post { label.text = "Saving…" }
+            ZoroApi.voiceprintAdd(this, audio) { n, e -> ui.post {
+                if (n == null) { label.setTextColor(danger); label.text = "Couldn't save: $e" }
+                else { toast("Sample $n saved"); showVoiceprint(label) }
+            } }
+        }.start()
     }
 
     // ------------------------------------------------------------------ voice (push-to-talk)

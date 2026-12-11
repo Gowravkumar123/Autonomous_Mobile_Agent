@@ -184,3 +184,27 @@ class VoiceprintStore:
     def clear(self, owner: str) -> None:
         self._data.pop(owner, None)
         self._save()
+
+    # Zoro has one owner: ONE voiceprint for the account, shared by every device they sign
+    # in on (live: the desktop had a voiceprint, the phone answered anyone).
+    ACCOUNT = "account"
+
+    def account(self) -> str:
+        """The account's key; a print made earlier on one device (stored under that
+        device's id) is folded in the first time, so it protects every device at once."""
+        if self.ACCOUNT not in self._data:
+            old = [r for r in self._data.values()
+                   if isinstance(r, dict) and r.get("clips", 0) >= 1]
+            if old:
+                n = sum(int(r["clips"]) for r in old)
+                mean = sum(np.asarray(r["mean"], dtype=np.float32) * int(r["clips"])
+                           for r in old) / n
+                self._data = {self.ACCOUNT: {"mean": [round(float(x), 6) for x in mean],
+                                             "clips": n}}
+                self._save()
+        return self.ACCOUNT
+
+    def clear_all(self) -> None:
+        """"Forget my voice": the account's print and any older per-device ones."""
+        self._data = {}
+        self._save()

@@ -298,6 +298,21 @@ def model_separation() -> None:
           "voiceprints persist per user (numbers only)")
     again.clear("me")
     check(again.get("me") is None, "forget my voice")
+    # Live: the desktop had a voiceprint, the phone answered anyone. One print per account:
+    # the one made on the desktop (stored under its device id) now covers the phone too.
+    acct = speaker.VoiceprintStore(d / "acct.json")
+    acct.add("desktop-vp40ov1", e["v0_0"])
+    acct.add("desktop-vp40ov1", e["v0_1"])
+    key = speaker.VoiceprintStore(d / "acct.json").account()
+    shared = speaker.VoiceprintStore(d / "acct.json")
+    vp = shared.get(shared.account())
+    check(key == "account" and shared.clips("account") == 2 and vp is not None
+          and speaker.similarity(vp, e["v0_2"]) > 0.6 and speaker.similarity(vp, e["v1_2"]) < 0.4,
+          "the desktop's voiceprint becomes the account's: the phone checks the same voice")
+    shared.clear_all()
+    check(speaker.VoiceprintStore(d / "acct.json").get("account") is None
+          and shared.account() == "account" and shared.get("account") is None,
+          "forget my voice clears it for every device")
     # Spoken OVER another voice (music/chatter): the whole clip fails, a window finds it.
     import numpy as np
     w = {f.stem: np.frombuffer(f.read_bytes()[44:], dtype=np.int16).astype(np.float32)

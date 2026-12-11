@@ -114,6 +114,42 @@ object ZoroApi {
         }
     }
 
+    // ---- "Only my voice": one voiceprint for the account (shared with the desktop) ----
+    /** How many voice samples the account's voiceprint has (0 = Zoro answers anyone). */
+    fun voiceprintClips(ctx: Context, done: (Int?) -> Unit) {
+        val req = Request.Builder().url("${Auth.httpUrl(ctx)}/v1/voice/voiceprint")
+            .withAuth(ctx).get().build()
+        http.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = done(null)
+            override fun onResponse(call: Call, response: Response) {
+                val t = response.body?.string().orEmpty(); val ok = response.isSuccessful
+                response.close()
+                done(if (ok) runCatching { JSONObject(t).optInt("clips") }.getOrNull() else null)
+            }
+        })
+    }
+
+    /** Add one sample (16 kHz mono PCM16, a few seconds). Only the voiceprint numbers are
+     *  kept on the server — never the audio. */
+    fun voiceprintAdd(ctx: Context, pcm: ByteArray, done: (Int?, String?) -> Unit) {
+        val b64 = android.util.Base64.encodeToString(pcm, android.util.Base64.NO_WRAP)
+        post(ctx, "/v1/voice/voiceprint", JSONObject().put("pcm_b64", b64)) { code, json, err ->
+            if (err != null || code !in 200..299) done(null, err ?: detail(json) ?: "server error $code")
+            else done(json?.optInt("clips"), null)
+        }
+    }
+
+    fun voiceprintClear(ctx: Context, done: (Boolean) -> Unit) {
+        val req = Request.Builder().url("${Auth.httpUrl(ctx)}/v1/voice/voiceprint")
+            .withAuth(ctx).delete().build()
+        http.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = done(false)
+            override fun onResponse(call: Call, response: Response) {
+                val ok = response.isSuccessful; response.close(); done(ok)
+            }
+        })
+    }
+
     private fun detail(json: JSONObject?): String? =
         json?.optString("detail")?.takeIf { it.isNotBlank() }
 
