@@ -706,12 +706,17 @@ class MainActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------------ voiceprint
     private fun showVoiceprint(label: TextView) {
-        ZoroApi.voiceprintClips(this) { n -> ui.post {
-            label.setTextColor(if ((n ?: 0) > 0) accent else muted)
+        ZoroApi.voiceprintClips(this) { r -> ui.post {
+            val (mine, all) = r ?: (-1 to -1)
+            label.setTextColor(if (mine > 0) accent else if (all > 0) ink else muted)
             label.text = when {
-                n == null -> "Couldn't reach the server."
-                n == 0 -> "Off — Zoro answers anyone who talks to it."
-                else -> "On — $n sample${if (n == 1) "" else "s"}. Zoro answers only your voice."
+                r == null -> "Couldn't reach the server."
+                all == 0 -> "Off — Zoro answers anyone who talks to it."
+                mine == 0 -> "On, using your desktop's samples — but this phone's mic sounds " +
+                    "different, so other voices can slip through. Record 3 samples here."
+                mine < 3 -> "On — $mine sample${if (mine == 1) "" else "s"} from this phone. " +
+                    "Record ${3 - mine} more for the best accuracy."
+                else -> "On — $mine samples from this phone. Zoro answers only your voice."
             }
         } }
     }
@@ -732,12 +737,18 @@ class MainActivity : AppCompatActivity() {
         Thread {
             var pcm: ByteArray? = null
             var err: String? = null
+            var prevMode: Int? = null
             try {
                 Thread.sleep(if (wakeWasOn) 600 else 200)        // let the listener let go
                 val rate = 16000
                 val min = android.media.AudioRecord.getMinBufferSize(rate,
                     android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT)
-                val rec = android.media.AudioRecord(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                // The SAME mic path the conversation streams from (echo-cancelled voice
+                // call audio): a print made on a different path doesn't match it well.
+                val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+                prevMode = am.mode
+                am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+                val rec = android.media.AudioRecord(android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                     rate, android.media.AudioFormat.CHANNEL_IN_MONO,
                     android.media.AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate))
                 val out = java.io.ByteArrayOutputStream()
@@ -753,6 +764,7 @@ class MainActivity : AppCompatActivity() {
                 rec.stop(); rec.release()
                 pcm = out.toByteArray()
             } catch (e: Exception) { err = e.message ?: "the microphone failed" }
+            if (prevMode != null) (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).mode = prevMode!!
             if (wakeWasOn) ui.post { AgentForegroundService.wakeOn(this) }
             val audio = pcm
             if (audio == null) { ui.post { label.text = "Recording failed: $err" }; return@Thread }

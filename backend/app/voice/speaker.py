@@ -185,26 +185,20 @@ class VoiceprintStore:
         self._data.pop(owner, None)
         self._save()
 
-    # Zoro has one owner: ONE voiceprint for the account, shared by every device they sign
-    # in on (live: the desktop had a voiceprint, the phone answered anyone).
-    ACCOUNT = "account"
+    # Zoro has one owner, so every print on the account is theirs - but each is kept per
+    # DEVICE: a phone mic (echo-cancelled) and a PC mic make the same voice sound different
+    # (live: the PC-made print scored the user 0.50-0.61 on the phone and strangers up to
+    # 0.53). A device is checked against its own print when it has one, else any print.
+    def prints(self, device: str) -> list:
+        own = self.get(device)
+        if own is not None:
+            return [own]
+        return [v for k in list(self._data) if (v := self.get(k)) is not None]
 
-    def account(self) -> str:
-        """The account's key; a print made earlier on one device (stored under that
-        device's id) is folded in the first time, so it protects every device at once."""
-        if self.ACCOUNT not in self._data:
-            old = [r for r in self._data.values()
-                   if isinstance(r, dict) and r.get("clips", 0) >= 1]
-            if old:
-                n = sum(int(r["clips"]) for r in old)
-                mean = sum(np.asarray(r["mean"], dtype=np.float32) * int(r["clips"])
-                           for r in old) / n
-                self._data = {self.ACCOUNT: {"mean": [round(float(x), 6) for x in mean],
-                                             "clips": n}}
-                self._save()
-        return self.ACCOUNT
+    def total(self) -> int:
+        return sum(self.clips(k) for k in self._data)
 
     def clear_all(self) -> None:
-        """"Forget my voice": the account's print and any older per-device ones."""
+        """"Forget my voice": every device's print."""
         self._data = {}
         self._save()

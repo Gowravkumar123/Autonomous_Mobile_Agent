@@ -114,9 +114,9 @@ object ZoroApi {
         }
     }
 
-    // ---- "Only my voice": one voiceprint for the account (shared with the desktop) ----
-    /** How many voice samples the account's voiceprint has (0 = Zoro answers anyone). */
-    fun voiceprintClips(ctx: Context, done: (Int?) -> Unit) {
+    // ---- "Only my voice": prints are kept per device (each mic sounds different) ----
+    /** (samples from this phone, samples on the whole account); null if unreachable. */
+    fun voiceprintClips(ctx: Context, done: (Pair<Int, Int>?) -> Unit) {
         val req = Request.Builder().url("${Auth.httpUrl(ctx)}/v1/voice/voiceprint")
             .withAuth(ctx).get().build()
         http.newCall(req).enqueue(object : Callback {
@@ -124,7 +124,8 @@ object ZoroApi {
             override fun onResponse(call: Call, response: Response) {
                 val t = response.body?.string().orEmpty(); val ok = response.isSuccessful
                 response.close()
-                done(if (ok) runCatching { JSONObject(t).optInt("clips") }.getOrNull() else null)
+                done(if (ok) runCatching { JSONObject(t).let {
+                    val n = it.optInt("clips"); n to it.optInt("total", n) } }.getOrNull() else null)
             }
         })
     }

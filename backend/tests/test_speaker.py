@@ -298,21 +298,26 @@ def model_separation() -> None:
           "voiceprints persist per user (numbers only)")
     again.clear("me")
     check(again.get("me") is None, "forget my voice")
-    # Live: the desktop had a voiceprint, the phone answered anyone. One print per account:
-    # the one made on the desktop (stored under its device id) now covers the phone too.
+    # Live: the desktop had a voiceprint, the phone answered anyone; then a PC-made print
+    # merged with the phone's blurred both mics. Prints are per device; a device without
+    # its own is checked against every print on the account, one with its own only on it.
     acct = speaker.VoiceprintStore(d / "acct.json")
     acct.add("desktop-vp40ov1", e["v0_0"])
     acct.add("desktop-vp40ov1", e["v0_1"])
-    key = speaker.VoiceprintStore(d / "acct.json").account()
-    shared = speaker.VoiceprintStore(d / "acct.json")
-    vp = shared.get(shared.account())
-    check(key == "account" and shared.clips("account") == 2 and vp is not None
-          and speaker.similarity(vp, e["v0_2"]) > 0.6 and speaker.similarity(vp, e["v1_2"]) < 0.4,
-          "the desktop's voiceprint becomes the account's: the phone checks the same voice")
-    shared.clear_all()
-    check(speaker.VoiceprintStore(d / "acct.json").get("account") is None
-          and shared.account() == "account" and shared.get("account") is None,
-          "forget my voice clears it for every device")
+    phone = speaker.VoiceprintStore(d / "acct.json").prints("android-x")
+    check(len(phone) == 1 and speaker.similarity(phone[0], e["v0_2"]) > 0.6
+          and speaker.similarity(phone[0], e["v1_2"]) < 0.4,
+          "a device with no print of its own is checked against the desktop's: same voice")
+    acct.add("android-x", e["v0_2"])
+    again2 = speaker.VoiceprintStore(d / "acct.json")
+    own = again2.prints("android-x")
+    check(len(own) == 1 and speaker.similarity(own[0], e["v0_2"]) > 0.99
+          and len(again2.prints("browser-y")) == 2 and again2.total() == 3
+          and again2.clips("android-x") == 1,
+          "a device with its own print is checked only on it (same mic); others use all")
+    again2.clear_all()
+    check(speaker.VoiceprintStore(d / "acct.json").prints("android-x") == []
+          and again2.total() == 0, "forget my voice clears it for every device")
     # Spoken OVER another voice (music/chatter): the whole clip fails, a window finds it.
     import numpy as np
     w = {f.stem: np.frombuffer(f.read_bytes()[44:], dtype=np.int16).astype(np.float32)
