@@ -126,6 +126,8 @@ def main() -> None:
           "sensitive install reported for the user's approval")
     check("2 issue(s)" in r["text"] and "Fixed the input check" in r["text"] and "$0.75" in r["text"],
           "report: review result, fixes, cost")
+    check(notes and notes[0] == f"Claude Code works in {proj}",
+          "the chat says WHERE Claude is working, before it starts")
     check(any(n.startswith("Claude: writing app.py") for n in notes)
           and any("npm install" in n for n in notes), "live progress lines for the app")
 
@@ -143,6 +145,23 @@ def main() -> None:
     check(not r["ok"] and "attached" in r["error"], "only files attached to Zoro (its inbox) are used")
     check(not cc.ClaudeCode(ws, exe="").run({"action": "build", "project": "x"})["ok"],
           "no Claude Code installed -> a clear error")
+
+    # --- VS Code opens at the START (so the user can watch) ------------------------------
+    opened = []
+    t2 = cc.ClaudeCode(ws, progress=lambda n: opened.append(("note", n)), exe=[sys.executable, str(fake)],
+                       vscode="code")
+    t2._open_vscode = lambda d: opened.append(("vscode", d)) or True
+    t2.run({"action": "change", "project": "todo app", "instructions": "x"})
+    first_claude = next(i for i, o in enumerate(opened) if o[0] == "note" and o[1].startswith("Claude:"))
+    check(opened.index(("vscode", proj)) < first_claude, "VS Code opens before Claude starts working")
+
+    # --- Zoro never asks for secrets in chat ----------------------------------------------
+    from app.agent.controller import _ASKS_SECRET
+    for q in ("Please provide your GitHub username/email and password to sign in.",
+              "What's the OTP you received?", "Enter your UPI PIN", "Share your API key"):
+        check(bool(_ASKS_SECRET.search(q)), f"secret question caught: {q[:40]}")
+    for q in ("What's your delivery PIN code?", "Which city?", "Should I use React or Vue?"):
+        check(not _ASKS_SECRET.search(q), f"normal question kept: {q}")
 
     print(f"\nCLAUDE BUILD PASS  ({PASS} checks)")
 

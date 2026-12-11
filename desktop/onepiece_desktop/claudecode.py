@@ -235,6 +235,11 @@ class ClaudeCode:
 
         report: list[str] = [f"Project folder: {d}"]
         cost = 0.0
+        # Let the user watch: the folder in the chat, and VS Code open on it from the start
+        # (live: the work happened in a hidden folder and VS Code only opened at the end).
+        self.progress(f"Claude Code works in {d}")
+        if args.get("open_vscode", True) and self._open_vscode(d):
+            self.progress("Opened the project in VS Code — files appear there as Claude writes them")
         if action in ("build", "change"):
             if action == "build":
                 (d / "docs").mkdir(exist_ok=True)
@@ -292,15 +297,20 @@ class ClaudeCode:
                           "approve, then pc.claude action=change to continue):\n" +
                           "\n".join(f"- {n}" for n in needs))
         if args.get("open_vscode", True) and self.vscode:
-            try:
-                subprocess.Popen([self.vscode, str(d)], creationflags=getattr(
-                    subprocess, "CREATE_NO_WINDOW", 0))
-                report.append("Opened in VS Code — the Claude sessions are under the Claude "
-                              "panel's past conversations for this folder.")
-            except OSError:
-                pass
+            report.append("It's open in VS Code; the Claude sessions are under the Claude "
+                          "panel's past conversations for this folder.")
         report.append(f"Claude Code cost about ${cost:.2f} on the user's Claude account.")
         return {"ok": True, "text": "\n\n".join(report)[:9000]}
+
+    def _open_vscode(self, d: Path) -> bool:
+        if not self.vscode:
+            return False
+        try:
+            subprocess.Popen([self.vscode, str(d)],
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return True
+        except OSError:
+            return False
 
     def _copy_files(self, files: list, d: Path) -> list[str] | str:
         out = []

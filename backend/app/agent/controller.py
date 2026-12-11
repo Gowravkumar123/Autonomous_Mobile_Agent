@@ -140,6 +140,12 @@ def _best_title(query: str, videos: list[dict], skip: set[str] | None = None) ->
     return next(v for v, sc in zip(pool, scores) if sc >= best - 1e-9)
 
 
+_ASKS_SECRET = re.compile(r"\b(pass(word|code|phrase)?|otp|one[- ]time (code|password)|pin(?!\s*code)|cvv|"
+                          r"credentials?|secret|api[ _-]?key|token|login details)\b", re.I)
+_SIGN_IN_YOURSELF = ("This needs you to sign in. Please sign in yourself on the screen (Zoro never "
+                     "asks for passwords), then reply 'done' — or tell me to skip this step.")
+
+
 class AgentController:
     def __init__(self, llm: LLMRouter, policy: PolicyEngine, devices: DeviceRegistry,
                  store: TaskStore, memory: MemoryManager):
@@ -1480,6 +1486,9 @@ class AgentController:
     async def _ask_user(self, task: Task, questions: list[str],
                         choices: list[list[str]] | None = None) -> dict:
         choices = choices or []
+        # Never collect secrets in chat (live: "Please provide your GitHub username/email and
+        # password to sign in."). The user signs in on the screen themselves.
+        questions = [_SIGN_IN_YOURSELF if _ASKS_SECRET.search(q or "") else q for q in questions]
         # Compose each question WITH its options (spoken + displayed), and pass the raw
         # choices through so the phone can render tappable buttons as well.
         composed = [self._with_choices(q, choices[i] if i < len(choices) else [])
