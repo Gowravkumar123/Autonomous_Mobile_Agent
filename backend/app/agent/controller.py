@@ -17,7 +17,7 @@ import time
 
 from ..audit.logger import audit
 from ..llm.base import LLMError
-from ..llm.prompts import ACTION_SYSTEM, build_action_user
+from ..llm.prompts import ACTION_SYSTEM, LOOK_SYSTEM, build_action_user
 from ..llm.router import LLMRouter
 from ..mobile.schema import (ActionType, AgentAction, ApprovalRequest,
                              ScreenObservation)
@@ -162,6 +162,8 @@ class AgentController:
         # Tools that run ON a desktop with credentials that stay there (Canva), per device:
         # device_id -> (fetched_at, specs). Designs Zoro created, per task (edit guard).
         self._dev_tools: dict[str, tuple[float, list[dict]]] = {}
+        self._looks: dict[str, tuple[int, str]] = {}        # task -> (screen sig, what was seen)
+        self._notes_cache: dict[str, dict[str, str]] = {}   # task -> app package -> notes
         self._guidance: dict[str, list[str]] = {}   # mid-task instructions, per task
         self._task_designs: dict[str, set[str]] = {}
         self._task_txn: dict[str, dict[str, str]] = {}
@@ -367,7 +369,7 @@ class AgentController:
         if device is not None:
             try:
                 payload = await device.request("tools", timeout=8.0 if desktop else 3.0)
-                allowed = ("canva.", "pc.", "camera.") if desktop else ("camera.",)
+                allowed = ("canva.", "pc.", "camera.") if desktop else ("camera.", "app.")
                 specs = [x for x in (payload or {}).get("tools") or []
                          if isinstance(x, dict) and str(x.get("name", "")).startswith(allowed)]
             except Exception as e:                       # noqa: BLE001
@@ -621,6 +623,9 @@ class AgentController:
             if task.state in TERMINAL:
                 return
             await self._execute_phase(task)
+            if task.executor == "mobile" and task.apps_seen:
+                # Whatever the outcome: a failed run still shows where things are.
+                asyncio.create_task(self._learn_app_notes(task))
             if task.state == TaskState.COMPLETED:
                 asyncio.create_task(self._learn(task))    # off the critical path
             if task.state == TaskState.COMPLETED or (
@@ -635,6 +640,8 @@ class AgentController:
         finally:
             self._approvals.pop(task.id, None)
             self._answers.pop(task.id, None)
+            self._looks.pop(task.id, None)
+            self._notes_cache.pop(task.id, None)
             if session is not None:
                 if getattr(session, "kind", "") == "browser":
                     await self._close_browser(task, session)
@@ -819,9 +826,10 @@ class AgentController:
                                     "not fetched again; use it, don't request it again] " + body,
                               cached=True)
 
-        if spec is None and name.startswith(("canva.", "pc.", "camera.")) and \
+        if spec is None and name.startswith(("canva.", "pc.", "camera.", "app.")) and \
                 name in {x["name"] for x in await self._device_tools(task)}:
-            # A desktop tool: Canva (the user's own sign-in) or pc.run (approved code).
+            # A device tool: Canva (the user's own sign-in), pc.run (approved code), the
+            # camera, or the phone's app.search (opens an app's own search results).
             if name == "pc.run":
                 from ..policy.code_guard import refusal
                 why = refusal(str(args.get("language") or ""), str(args.get("code") or ""))
@@ -1041,6 +1049,14 @@ class AgentController:
                                items=[m.view() for m in added])
             self._emit(task)
 
+    async def _learn_app_notes(self, task: Task) -> None:
+        from . import strategist
+        try:
+            await strategist.learn_app_notes(task, self.llm, self.memory, self._owner(task))
+            self._emit(task)
+        except Exception as e:                      # learning must never break anything
+            log.info("app notes learning failed: %s", e)
+
     async def _learn_playbook(self, task: Task) -> None:
         """Distil what worked into a reusable how-to (strategist). Verified -> used next
         time; unverified -> pending until the user taps 'Worked' in the app."""
@@ -1212,29 +1228,36 @@ class AgentController:
                 f"RESEARCH BUDGET: you have made {research} tool calls. Do NOT search or fetch "
                 "any more — reply `done` NOW with the best answer from TOOL RESULTS (say "
                 "briefly what you could not confirm). Never `fail` when you have results.")
-        user = build_action_user(task.goal, task.facts, plan_summary,
-                                 task.history[task.summarized_upto:], screen,
-                                 max_elements=(s.desktop_max_elements_in_prompt
-                                               if task.executor == "desktop"
-                                               else s.max_elements_in_prompt), ocr_items=ocr,
-                                 feedback=feedback, executor=task.executor,
-                                 tools_catalog=catalog,
-                                 # Research reads many pages: keep more of them in view
-                                 # (with 5 it forgot what it had read and re-fetched).
-                                 tool_results=task.tool_results[-8 if research else -5:],
-                                 memories=task.memory_context, guide=task.guide,
-                                 progress=task.history_summary, dead_ends=task.dead_ends)
-        last_err: Exception | None = None
-        # Populated screens: fast gpt-oss text call from the tree (+ grouping). Vision
-        # (qwen + a base64 image = many input tokens) is COST-GATED: only fire it on a
-        # sparse tree, or when the text path is stuck on a not-too-rich screen — on dense
-        # trees the text path is both better and cheaper, so paying for an image is waste.
+        max_els = (s.desktop_max_elements_in_prompt if task.executor == "desktop"
+                   else s.max_elements_in_prompt)
         n = len(screen.elements)
         use_vision = bool(screen.screenshot_b64) and (
             n <= s.vision_sparse_max or (bool(feedback) and n <= s.vision_stuck_max)
             # Desktop apps (canvas editors, web apps) often draw what matters: when stuck,
             # LOOK at the screenshot instead of guessing (live: blind taps in Canva).
             or (bool(feedback) and task.executor == "desktop"))
+        if task.executor == "mobile" and screen.app_package:
+            task.apps_seen[screen.app_package] = task.apps_seen.get(screen.app_package, 0) + 1
+        seen = ""
+        if (s.vision_look and task.executor == "mobile" and screen.screenshot_b64
+                and not use_vision):
+            seen = await self._look(task, screen, max_els)
+        app_notes = await self._app_notes(task, screen.app_package)
+        user = build_action_user(task.goal, task.facts, plan_summary,
+                                 task.history[task.summarized_upto:], screen,
+                                 max_elements=max_els, ocr_items=ocr,
+                                 feedback=feedback, executor=task.executor,
+                                 tools_catalog=catalog,
+                                 # Research reads many pages: keep more of them in view
+                                 # (with 5 it forgot what it had read and re-fetched).
+                                 tool_results=task.tool_results[-8 if research else -5:],
+                                 memories=task.memory_context, guide=task.guide,
+                                 progress=task.history_summary, dead_ends=task.dead_ends,
+                                 seen=seen, app_notes=app_notes)
+        last_err: Exception | None = None
+        # Sparse screens: the vision model decides from the screenshot itself. Otherwise
+        # the fast gpt-oss text call decides — on a phone with what the vision model SAW
+        # on the numbered-box screenshot (`seen`) added to the element list.
         attempts = [screen.screenshot_b64, None] if use_vision else [None, None]
         for image in attempts:
             try:
@@ -1265,6 +1288,64 @@ class AgentController:
         return AgentAction(type=ActionType.ASK_USER,
                            text="I couldn't interpret the screen. What should I do next?",
                            thought=str(last_err))
+
+    async def _look(self, task: Task, screen: ScreenObservation, max_els: int) -> str:
+        """Every phone step: a vision model looks at the screenshot with numbered boxes
+        (= element refs) and says what is on screen, what blocks it, and which boxes matter
+        for the goal. Cached while the screen is unchanged. '' if it can't (never blocks)."""
+        from ..llm.prompts import _pick_elements
+        from ..vision.marks import annotate
+        shown = _pick_elements(screen.elements, max_els)
+        sig = hash((screen.app_package, tuple((e.ref, e.text, e.desc, tuple(e.bounds or ()))
+                                              for e in shown)))
+        hit = self._looks.get(task.id)
+        if hit and hit[0] == sig:
+            return hit[1]
+        loop = asyncio.get_event_loop()
+        image = await loop.run_in_executor(None, annotate, screen.screenshot_b64, shown)
+        if not image:
+            return ""
+        user = (f"GOAL: {task.goal}\nPLAN STEP NOW: "
+                f"{task.plan[min(task.plan_step, len(task.plan) - 1)] if task.plan else '-'}\n"
+                f"APP: {screen.app_package}")
+        try:
+            data = await asyncio.wait_for(self.llm.complete_json(
+                LOOK_SYSTEM, user, temperature=0.0, max_tokens=500, image_b64=image,
+                real_only=True), 12)
+        except Exception as e:                           # noqa: BLE001
+            log.info("look failed: %s", e)
+            return ""
+        parts = [str(data.get("screen") or "").strip()[:400]]
+        if str(data.get("blocker") or "").strip():
+            parts.append("BLOCKING: " + str(data["blocker"]).strip()[:200])
+        refs = {e.ref for e in shown}
+        boxes = data.get("boxes") or {}
+        if isinstance(boxes, dict):
+            for k, v in list(boxes.items())[:12]:
+                if str(k).strip().lstrip("#").isdigit() and int(str(k).strip().lstrip("#")) in refs:
+                    parts.append(f"#{int(str(k).strip().lstrip('#'))} = {str(v)[:80]}")
+        seen = "\n".join(p for p in parts if p)
+        self._looks[task.id] = (sig, seen)
+        if seen:
+            task.log("note", "looked at the screen: " + seen.replace("\n", " | ")[:300])
+        return seen
+
+    async def _app_notes(self, task: Task, package: str) -> str:
+        """What earlier runs learned about the app on screen (see strategist.learn_app_notes)."""
+        if not package or self.memory is None or task.executor != "mobile":
+            return ""
+        cache = self._notes_cache.setdefault(task.id, {})
+        if package not in cache:
+            from . import strategist
+            try:
+                cache[package] = await strategist.app_notes(self.memory, self._owner(task),
+                                                            package)
+            except Exception as e:                       # noqa: BLE001
+                log.info("app notes lookup failed: %s", e)
+                cache[package] = ""
+            if cache[package]:
+                task.log("note", f"using notes learned about {package}")
+        return cache[package]
 
     async def _act(self, device: DeviceSession, action: AgentAction, task: Task,
                    screen: ScreenObservation | None = None) -> None:

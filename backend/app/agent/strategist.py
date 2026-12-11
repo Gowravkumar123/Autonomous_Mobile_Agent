@@ -453,3 +453,83 @@ async def apply_feedback(task: Task, memory, owner: str, worked: bool) -> str:
     await memory.delete(pid, owner)
     task.learned_playbook_id = ""
     return "playbook discarded"
+
+
+# --------------------------------------------------------------------------- app notes
+# Field notes about ONE app's screens, learned from EVERY phone run (a failed run teaches
+# too: live on Zepto nothing was learned because the run never succeeded). Unlike playbooks
+# (matched by task wording) they are loaded whenever the agent is inside that app.
+APP_NOTES_MAX = 700
+OWN_APPS = ("com.quantumleap.agent",)
+APP_NOTES_SYSTEM = (
+    "You keep short field notes about ONE phone app's screens for an autonomous agent that "
+    "drives it. Update the notes from this run — it may have FAILED; still record what it "
+    "showed. Note where key controls are (search bar, cart, add-to-cart, filters — with the "
+    "labels/ids actually seen), popups or sheets that appear and how to get past them, what "
+    "worked (e.g. 'app.search opens results directly') and what did NOT work. Only facts "
+    "seen in this run or already in the notes; keep old notes that still hold, drop ones "
+    "this run disproved. NEVER include personal data: names, addresses, phone numbers, "
+    "order or payment details, prices of the user's items. Reply as JSON: `notes` (str, at "
+    "most 600 characters, lines starting with '- ')."
+)
+_PERSONAL = re.compile(r"\d{5,}|@|\b(?:flat|floor|road|rd|street|nagar|colony|hostel)\b", re.I)
+
+
+def main_app(task: Task) -> str:
+    seen = {p: n for p, n in (task.apps_seen or {}).items()
+            if p and p not in OWN_APPS and "launcher" not in p and p != "com.android.systemui"}
+    return max(seen, key=seen.get) if seen else ""
+
+
+async def _notes_item(memory, owner: str, package: str):
+    from .memory import APP_NOTES, APPROVED
+    tag = f"[{package}]"
+    for m in await memory.list(owner, APPROVED):
+        if m.kind == APP_NOTES and m.content.startswith(tag):
+            return m
+    return None
+
+
+async def app_notes(memory, owner: str, package: str) -> str:
+    m = await _notes_item(memory, owner, package)
+    return m.content.split("]", 1)[1].strip() if m else ""
+
+
+async def learn_app_notes(task: Task, llm, memory, owner: str) -> None:
+    """After a phone run (any outcome), refresh what we know about its main app."""
+    package = main_app(task)
+    if memory is None or not package or len(task.history) < 3:
+        return
+    from .memory import APP_NOTES, MemoryError_
+    old = await _notes_item(memory, owner, package)
+    seen = [e.detail.split(": ", 1)[-1] for e in task.events
+            if e.kind == "note" and e.detail.startswith("looked at the screen")][-8:]
+    outcome = task.state.value + (f" — {task.error or task.summary}"[:200]
+                                  if (task.error or task.summary) else "")
+    user = (f"APP: {package}\nEXISTING NOTES:\n"
+            f"{old.content.split(']', 1)[1].strip() if old else '(none yet)'}\n"
+            f"TASK: {task.goal}\nOUTCOME: {outcome}\n"
+            f"ACTIONS (in order, with outcomes):\n"
+            + "\n".join(f"  {h}" for h in task.history[-30:])
+            + ("\nWHAT THE SCREENS SHOWED:\n" + "\n".join(f"  {x}" for x in seen) if seen else "")
+            + (f"\nDEAD ENDS: {'; '.join(task.dead_ends)}" if task.dead_ends else ""))
+    try:
+        data = await _think(llm, APP_NOTES_SYSTEM, user, temperature=0.1, max_tokens=900)
+    except Exception as e:
+        log.info("app notes skipped: %s", e)
+        return
+    lines = [ln.strip() for ln in str(data.get("notes") or "").splitlines() if ln.strip()]
+    lines = [ln for ln in lines if not _PERSONAL.search(ln)]
+    notes = _clip("\n".join(lines), APP_NOTES_MAX - len(package) - 4)
+    if not notes:
+        return
+    try:
+        if old is not None:
+            await memory.delete(old.id, owner)
+        await memory.add(owner, f"[{package}] {notes}", kind=APP_NOTES,
+                         source=f"task:{task.id}", approved=True, max_chars=APP_NOTES_MAX)
+    except MemoryError_ as e:
+        log.info("app notes not stored: %s", e)
+        return
+    task.log("note", f"updated what I know about {package}", notes=notes)
+

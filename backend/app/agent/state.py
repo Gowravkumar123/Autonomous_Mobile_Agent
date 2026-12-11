@@ -89,6 +89,7 @@ class Task(BaseModel):
     dead_ends: list[str] = Field(default_factory=list)   # approaches that failed repeatedly
     playbook_ids: list[str] = Field(default_factory=list)   # learned playbooks used
     learned_playbook_id: str = ""       # playbook saved from THIS task (if any)
+    apps_seen: dict[str, int] = Field(default_factory=dict)  # phone app package -> steps in it
     reported_done: bool = False         # the agent itself said `done`
     user_feedback: Optional[bool] = None   # the user's "Worked / Didn't work"
     # Compaction: actions before `summarized_upto` are folded into `history_summary`.

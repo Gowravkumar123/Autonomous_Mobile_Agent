@@ -37,6 +37,8 @@ log = logging.getLogger("agent.memory")
 
 APPROVED, PENDING = "approved", "pending"
 PLAYBOOK = "playbook"          # a learned how-to (agent procedure), not a user fact
+APP_NOTES = "app_notes"        # what the agent learned about one app's screens (per package)
+AGENT_KINDS = (PLAYBOOK, APP_NOTES)   # the agent's own know-how: never in USER MEMORY
 MAX_CHARS = 300
 
 
@@ -448,7 +450,7 @@ class MemoryManager:
         """Approved memories useful for this request (all of them at small scale)."""
         # Learned playbooks are procedures for the agent, not facts about the user: they
         # are retrieved separately (search_kind) and never mixed into USER MEMORY.
-        approved = [m for m in await self.list(owner, APPROVED) if m.kind != PLAYBOOK]
+        approved = [m for m in await self.list(owner, APPROVED) if m.kind not in AGENT_KINDS]
         if not approved:
             return []
         if len(approved) <= self.include_all_below:
@@ -457,7 +459,7 @@ class MemoryManager:
             [vec] = await self.embedder.embed_query([query])
             chosen = [m for m in await self._scored(owner, vec, limit=(k or self.top_k) + 10)
                       if (m.score or 0) >= self.embedder.retrieval_floor
-                      and m.kind != PLAYBOOK][:k or self.top_k]
+                      and m.kind not in AGENT_KINDS][:k or self.top_k]
         await self._mark_used([m.id for m in chosen])
         return chosen
 

@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     think_reasoning_effort: str = "high"
     think_max_tokens: int = 6000
     vision_sparse_max: int = 8      # use vision when a screen has <= this many elements
+    # Phone: a vision model looks at every new screen (numbered boxes = element refs) and
+    # tells the text model what it saw. VISION_LOOK=0 turns it off (cheaper, blinder).
+    vision_look: bool = True
     vision_stuck_max: int = 28      # ...or when stuck, but only up to this element count
     max_elements_in_prompt: int = 55
     desktop_max_elements_in_prompt: int = 140   # desktop/browser pages are read whole

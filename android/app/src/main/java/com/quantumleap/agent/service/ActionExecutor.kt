@@ -135,18 +135,30 @@ class ActionExecutor(private val service: AccessibilityService) {
         return true
     }
 
-    private fun findPackageByLabel(name: String): String? {
-        val pm = service.packageManager
-        val q = name.lowercase()
-        val launchables = pm.queryIntentActivities(
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-        var partial: String? = null
-        for (ri in launchables) {
-            val label = ri.loadLabel(pm).toString().lowercase()
-            val pkg = ri.activityInfo.packageName
-            if (label == q) return pkg                       // exact label match wins
-            if (partial == null && (label.contains(q) || q.contains(label))) partial = pkg
+    private fun findPackageByLabel(name: String): String? = labelToPackage(service, name)
+
+    companion object {
+        /** Package for an app name or package id (installed, launchable), else null. */
+        fun packageFor(ctx: android.content.Context, nameOrPackage: String): String? {
+            val q = nameOrPackage.trim()
+            if (q.isEmpty()) return null
+            if (ctx.packageManager.getLaunchIntentForPackage(q) != null) return q
+            return labelToPackage(ctx, q)
         }
-        return partial
+
+        private fun labelToPackage(ctx: android.content.Context, name: String): String? {
+            val pm = ctx.packageManager
+            val q = name.lowercase()
+            val launchables = pm.queryIntentActivities(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            var partial: String? = null
+            for (ri in launchables) {
+                val label = ri.loadLabel(pm).toString().lowercase()
+                val pkg = ri.activityInfo.packageName
+                if (label == q) return pkg                       // exact label match wins
+                if (partial == null && (label.contains(q) || q.contains(label))) partial = pkg
+            }
+            return partial
+        }
     }
 }
