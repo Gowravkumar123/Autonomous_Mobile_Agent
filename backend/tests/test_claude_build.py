@@ -146,6 +146,24 @@ def main() -> None:
     check(not cc.ClaudeCode(ws, exe="").run({"action": "build", "project": "x"})["ok"],
           "no Claude Code installed -> a clear error")
 
+    # --- a document sent from the phone (upload:<id>) is downloaded, then used ------------
+    def fetch(fid, folder):
+        folder.mkdir(parents=True, exist_ok=True)
+        f = folder / f"20261211-120000-Phone Spec.docx"
+        f.write_bytes(b"spec from phone")
+        got.append(fid)
+        return f
+    got = []
+    t3 = cc.ClaudeCode(ws, exe=[sys.executable, str(fake)], vscode="", fetch=fetch)
+    r = t3.run({"action": "build", "project": "phone app", "requirements": "x",
+                "files": ["upload:AbCdEfGhIjKlMnOpQrSt"]})
+    check(r["ok"] and got == ["AbCdEfGhIjKlMnOpQrSt"]
+          and (ws / "projects" / "phone-app" / "docs" / "Phone Spec.docx").read_bytes() == b"spec from phone",
+          "a file sent from the phone is downloaded and given to Claude")
+    r = cc.ClaudeCode(ws, exe=[sys.executable, str(fake)], vscode="").run(
+        {"action": "build", "project": "p2", "requirements": "x", "files": ["upload:AbCdEfGhIjKlMnOpQrSt"]})
+    check(not r["ok"] and "phone" in r["error"], "no downloader -> a clear error")
+
     # --- VS Code opens at the START (so the user can watch) ------------------------------
     opened = []
     t2 = cc.ClaudeCode(ws, progress=lambda n: opened.append(("note", n)), exe=[sys.executable, str(fake)],

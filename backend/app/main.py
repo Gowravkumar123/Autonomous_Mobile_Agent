@@ -357,6 +357,8 @@ async def revoke_device(device_id: str, _: Principal = Depends(admin)):
 class CreateTask(BaseModel):
     prompt: str
     device_id: str = ""
+    target: str = ""            # "desktop": run on the user's PC (from the phone)
+    files: list[str] = []       # upload ids (POST /v1/files) attached to the request
     executor: str = "auto"      # auto | mobile | browser
     start_url: str = ""         # optional first page for the browser executor
 
@@ -455,17 +457,72 @@ async def skills(_: Principal = Depends(principal)):
 @app.post("/v1/tasks")
 @app.post("/tasks")
 async def create_task(body: CreateTask, p: Principal = Depends(principal)):
-    # A device can only start tasks on itself; an admin may target any device.
+    # A device can only start tasks on itself — or, from the phone, on the user's own PC;
+    # an admin may target any device.
     device_id = p.sub if p.scope == "device" else body.device_id
     executor = body.executor.strip().lower()
+    if body.target == "desktop" and not device_id.startswith("desktop-"):
+        pc = _user_desktop()
+        if pc is None:
+            raise HTTPException(409, "Your PC isn't connected right now. Open the Zoro app on it.")
+        device_id, executor = pc, "desktop"
+    prompt = body.prompt.strip()
+    if body.files:
+        items = []
+        for fid in body.files[:10]:
+            f = _uploads().path(fid)
+            if f is None:
+                raise HTTPException(404, "an attached file has expired — attach it again")
+            from .uploads import extract_text
+            text = await asyncio.get_running_loop().run_in_executor(None, extract_text, f)
+            items.append({"id": fid, "name": f.name, "text": text})
+        from .uploads import attachment_block
+        prompt = ((prompt or "Analyse the attached requirements and build the project.")
+                  + "\n\n" + attachment_block(items))
     if executor not in ("auto", "mobile", "browser", "api", "desktop", ""):
         raise HTTPException(422, "executor must be auto, mobile, browser, api or desktop")
     if body.start_url and not body.start_url.startswith(("http://", "https://")):
         raise HTTPException(422, "start_url must be an http(s) URL")
-    task = _start_task(body.prompt, owner=p.sub, device_id=device_id,
+    task = _start_task(prompt, owner=p.sub, device_id=device_id,
                        executor="" if executor == "auto" else executor,
                        start_url=body.start_url)
     return {"task_id": task.id, "state": task.state.value}
+
+
+_UPLOADS = None
+
+
+def _uploads():
+    global _UPLOADS
+    if _UPLOADS is None:
+        from .uploads import Uploads
+        from pathlib import Path as _P
+        _UPLOADS = Uploads(_P(__file__).resolve().parents[1] / "uploads")
+    return _UPLOADS
+
+
+@app.post("/v1/files")
+async def upload_file(file: UploadFile = File(...), _: Principal = Depends(principal)):
+    """A document sent from the phone for a task on the PC (requirements for a build)."""
+    from .uploads import MAX_BYTES
+    data = await file.read(MAX_BYTES + 1)
+    try:
+        info = await asyncio.get_running_loop().run_in_executor(
+            None, _uploads().save, file.filename or "file", data)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"id": info["id"], "name": info["name"], "bytes": info["bytes"],
+            "chars": len(info["text"])}
+
+
+@app.get("/v1/files/{file_id}")
+async def download_file(file_id: str, _: Principal = Depends(principal)):
+    """The PC fetches an attached document by its (unguessable) id."""
+    from fastapi.responses import FileResponse
+    f = _uploads().path(file_id)
+    if f is None:
+        raise HTTPException(404, "file not found (or expired)")
+    return FileResponse(f, filename=f.name)
 
 
 _CORRECTION = re.compile(
@@ -494,6 +551,15 @@ def _with_correction(prompt: str, owner: str) -> str:
     return (f"This corrects the user's previous request: \"{prev.prompt[:300]}\""
             + (f" (you did: {did})" if did else "") +
             ". Redo that request the way they mean it now; don't ask them again what they want.")
+
+
+def _user_desktop() -> str | None:
+    """The user's connected PC (this server serves one owner: every paired device is
+    theirs). The one that connected last, if several."""
+    pcs = [d for d in app.state.devices.all() if getattr(d, "kind", "") == "desktop"]
+    if not pcs:
+        return None
+    return max(pcs, key=lambda d: getattr(d, "connected_at", 0.0)).device_id
 
 
 def _start_task(prompt: str, *, owner: str, device_id: str = "", executor: str = "",
@@ -730,7 +796,15 @@ def _voice_backend(owner: str, device_id: str):
     from .voice.session import Backend
     s = app.state.settings
 
-    async def create(prompt: str) -> str:
+    async def create(prompt: str, target: str = "") -> str:
+        if target == "desktop" and not device_id.startswith("desktop-"):
+            # Asked from the phone to do it on the PC: the PC runs it, the phone owns it
+            # (sees its progress, answers its questions and approvals).
+            pc = _user_desktop()
+            if pc is None:
+                raise LookupError("Your PC isn't connected right now. Open the Zoro app on it, "
+                                  "then ask me again.")
+            return _start_task(prompt, owner=owner, device_id=pc, executor="desktop").id
         return _start_task(prompt, owner=owner, device_id=device_id).id
 
     async def stt(wav: bytes):

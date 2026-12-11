@@ -842,7 +842,51 @@ async def desktop_engaged_replay() -> None:
     check(not s._engaged, "...engagement ends when the desktop stream closes")
 
 
+async def phone_to_pc() -> None:
+    """From the phone: 'on my laptop ...' or the app's Run-on-PC switch ('PC: ...') starts
+    the task ON THE PC; everything else stays on the phone."""
+    from app.voice.session import ON_PC, Backend, VoiceSession
+    created = []
+    pc_online = {"on": True}
+
+    async def create(text, target=""):
+        if target == "desktop" and not pc_online["on"]:
+            raise LookupError("Your PC isn't connected right now.")
+        created.append((text, target))
+        return "t-new"
+
+    async def lookup(_):
+        return None
+
+    async def ctl(*_a, **_k):
+        return True
+    q: asyncio.Queue = asyncio.Queue()
+    b = Backend(create_task=create, lookup=lookup, ctl=ctl, subscribe=lambda: q,
+                unsubscribe=lambda _q: None, stt=fake_stt, tts=fake_tts)
+    s = VoiceSession("pc", "phone-me", b)
+    s._open_attention(1000)
+    for said in ("open notepad on my laptop", "on my PC, play some music",
+                 "check my downloads folder on the computer", "PC: open VS Code"):
+        check(bool(ON_PC.search(said)), f"'{said}' means the PC")
+    for said in ("open the camera", "what's on my screen", "set an alarm on my phone",
+                 "computer science news"):
+        check(not ON_PC.search(said), f"'{said}' stays on the phone")
+    reply, intent = await s._route("PC: open notepad and write a shopping list", 0.9, "typed")
+    check(created[-1] == ("open notepad and write a shopping list", "desktop")
+          and "PC" in reply and intent == "new_task",
+          "Run-on-PC switch: the task starts on the PC (marker removed)")
+    s.task_id = ""
+    reply, intent = await s._route("open the settings app", 0.9, "typed")
+    check(created[-1] == ("open the settings app", ""), "a normal request stays on the phone")
+    s.task_id = ""
+    pc_online["on"] = False
+    reply, intent = await s._route("PC: open notepad", 0.9, "typed")
+    check(intent == "pc_offline" and "isn't connected" in reply and len(created) == 2,
+          "PC offline -> told so, nothing started on the phone instead")
+
+
 async def main() -> None:
+    await phone_to_pc()
     await desktop_engaged_replay()
     await desktop_voice_control()
     unit_audio()

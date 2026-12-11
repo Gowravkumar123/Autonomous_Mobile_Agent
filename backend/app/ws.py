@@ -8,6 +8,7 @@ app UI.
 from __future__ import annotations
 
 import asyncio
+import time
 import logging
 from typing import Any
 
@@ -25,6 +26,7 @@ class DeviceSession:
     def __init__(self, device_id: str, socket: WebSocket):
         self.device_id = device_id
         self.kind = kind_of(device_id)
+        self.connected_at = time.time()
         self.socket = socket
         self._rid = 0
         self._pending: dict[int, asyncio.Future] = {}

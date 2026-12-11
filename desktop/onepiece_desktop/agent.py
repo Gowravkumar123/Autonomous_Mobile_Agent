@@ -37,6 +37,7 @@ class DesktopAgent:
         # gate(action | None) runs before every observe/act: the desktop app asks the user
         # to allow an app the first time it would be touched. Returns "" or a refusal.
         self.gate = gate
+        self.remote_task = False          # the current task came from the phone
         self.on_screen = on_screen
         # Local tool providers (e.g. the Canva connector): the server lists them with a
         # "tools" request and calls one with "tool". Their credentials stay on this PC.
@@ -112,6 +113,9 @@ class DesktopAgent:
         rid = msg.get("rid")
         t = msg.get("type")
         try:
+            if t in ("observe", "act"):
+                # Started from the phone: nobody may be at this PC to answer a prompt.
+                self.remote_task = bool(msg.get("remote") or (msg.get("action") or {}).get("remote"))
             if t == "observe":
                 if self.gate is not None:
                     await self.gate(None)

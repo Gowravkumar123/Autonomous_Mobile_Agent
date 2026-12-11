@@ -74,6 +74,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cardArea: LinearLayout
     private lateinit var composer: View
     private lateinit var input: EditText
+    private lateinit var targetBtn: android.widget.Button
+    private var onPc = false
+    // Documents sent from the phone to the PC (requirements for a Claude Code build).
+    private val attached = mutableListOf<Pair<String, String>>()     // upload id, name
+    private val pickDocs = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> uris.take(10).forEach { uploadDoc(it) } }
     private lateinit var sendBtn: Button
     private lateinit var stopBtn: Button
     private lateinit var micBtn: Button
@@ -391,6 +398,20 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         }
+        // Where new requests run: this phone, or the user's PC (the Zoro desktop app).
+        onPc = getSharedPreferences("agent", MODE_PRIVATE).getBoolean("run_on_pc", false)
+        targetBtn = button(if (onPc) "PC" else "Phone") {
+            onPc = !onPc
+            getSharedPreferences("agent", MODE_PRIVATE).edit().putBoolean("run_on_pc", onPc).apply()
+            targetBtn.text = if (onPc) "PC" else "Phone"
+            step(if (onPc) "New requests will run on your PC." else "New requests will run on this phone.")
+        }
+        bar.addView(targetBtn, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
+        bar.addView(button("📎") {
+            pickDocs.launch(arrayOf("application/pdf",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "text/*", "application/json"))
+        }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
         bar.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
         micBtn = button("Mic") { pushToTalk() }
         bar.addView(micBtn, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
@@ -441,16 +462,67 @@ class MainActivity : AppCompatActivity() {
 
     private fun send() {
         val s = input.text.toString().trim()
+        if (attached.isNotEmpty() && !running()) {
+            input.setText("")
+            sendDocsToPc(s)
+            return
+        }
         if (s.isEmpty()) return
         input.setText("")
         say(s, typed = true)
     }
 
+    /** Attached documents always go to the PC (Claude Code builds from them there). */
+    private fun sendDocsToPc(s: String) {
+        val files = attached.map { it.first }
+        val names = attached.joinToString(", ") { it.second }
+        attached.clear()
+        val ask = s.ifEmpty { "Analyse the attached requirements and build the project." }
+        bubble("💻 $ask\n📎 $names", mine = true)
+        sendBtn.isEnabled = false
+        ZoroApi.startOnPc(this, ask, files) { id, err ->
+            ui.post {
+                sendBtn.isEnabled = true
+                if (id.isNullOrEmpty()) bubble("Couldn't start it on your PC: $err", mine = false, tone = danger)
+                else { bubble("On it, on your PC.", mine = false); adopt(id, shown = ask) }
+            }
+        }
+    }
+
+    private fun uploadDoc(uri: android.net.Uri) {
+        val name = runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull() ?: "document"
+        step("Uploading $name…")
+        Thread {
+            val bytes = runCatching {
+                contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            when {
+                bytes == null -> ui.post { step("Couldn't read $name", danger) }
+                bytes.size > 25 * 1024 * 1024 -> ui.post { step("$name is over 25 MB", danger) }
+                else -> ZoroApi.upload(this, name, bytes) { id, err ->
+                    ui.post {
+                        if (id.isNullOrEmpty()) step("Couldn't upload $name: $err", danger)
+                        else {
+                            attached += id to name
+                            step("📎 $name attached — it goes to your PC when you send")
+                        }
+                    }
+                }
+            }
+        }.start()
+    }
+
     /** One turn of the conversation (typed or push-to-talk). */
     private fun say(s: String, typed: Boolean) {
-        bubble(if (typed) s else "🎙 $s", mine = true)
+        // "Run on PC": a NEW request goes to the PC ("PC: ..." — the server routes it);
+        // words about a running task stay with that task.
+        val toPc = onPc && !running()
+        bubble((if (toPc) "💻 " else "") + (if (typed) s else "🎙 $s"), mine = true)
         sendBtn.isEnabled = false
-        ZoroApi.turn(this, s) { turn, err ->
+        ZoroApi.turn(this, if (toPc) "PC: $s" else s) { turn, err ->
             ui.post {
                 sendBtn.isEnabled = true
                 when {

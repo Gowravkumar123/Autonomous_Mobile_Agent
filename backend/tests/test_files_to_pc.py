@@ -1,0 +1,92 @@
+"""Documents from the phone -> a task on the PC, through the real FastAPI app.
+Run: python tests/test_files_to_pc.py"""
+from __future__ import annotations
+
+import io
+import os
+import zipfile
+
+os.environ["AUTH_SECRET"] = "test-secret-" + "x" * 40
+os.environ["DATABASE_URL"] = ""
+os.environ["EMBEDDING_BACKEND"] = "hashing"
+os.environ["GROQ_API_KEY"] = ""
+os.environ["GEMINI_API_KEY"] = ""
+
+from fastapi.testclient import TestClient   # noqa: E402
+
+from app.main import app                     # noqa: E402
+
+PASS = 0
+
+
+def check(cond: bool, what: str) -> None:
+    global PASS
+    if not cond:
+        raise SystemExit(f"FAIL {what}")
+    PASS += 1
+    print(f"  PASS {what}")
+
+
+def docx(text: str) -> bytes:
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        z.writestr("word/document.xml",
+                   '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                   f'<w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>')
+    return b.getvalue()
+
+
+class FakePC:
+    device_id, kind, connected_at = "desktop-test", "desktop", 1.0
+
+    async def request(self, *_a, **_k):
+        raise RuntimeError("not a real PC")
+
+    async def push(self, *_a, **_k):
+        return None
+
+
+def main() -> None:
+    with TestClient(app) as c:
+        auth = app.state.auth
+        admin = auth.issue_admin()
+        code = c.post("/v1/devices/pair/start", headers={"Authorization": f"Bearer {admin}"}).json()["code"]
+        phone = c.post("/v1/devices/pair", json={"code": code, "device_id": "phone-T"}).json()["token"]
+        H = {"Authorization": f"Bearer {phone}"}
+
+        check(c.post("/v1/files", files={"file": ("r.docx", docx("x"))}).status_code == 401,
+              "upload needs a signed-in device")
+        r = c.post("/v1/files", headers=H, files={"file": ("Hiring Portal.docx", docx("Recruiters post jobs"))})
+        check(r.status_code == 200 and r.json()["chars"] > 0, "a Word document uploads and its text is read")
+        fid = r.json()["id"]
+        r = c.post("/v1/files", headers=H, files={"file": ("tool.exe", b"MZ...")})
+        check(r.status_code == 422, "programs can't be uploaded")
+        r = c.get(f"/v1/files/{fid}", headers=H)
+        check(r.status_code == 200 and r.content == docx("Recruiters post jobs"), "the PC can download it")
+        check(c.get("/v1/files/../../etc", headers=H).status_code == 404
+              and c.get("/v1/files/short", headers=H).status_code == 404, "bad ids -> 404")
+
+        r = c.post("/v1/tasks", headers=H, json={"prompt": "build this", "target": "desktop", "files": [fid]})
+        check(r.status_code == 409 and "PC isn't connected" in r.json()["detail"],
+              "PC offline -> a clear message, nothing started")
+
+        app.state.devices._sessions["desktop-test"] = FakePC()
+        try:
+            r = c.post("/v1/tasks", headers=H, json={"prompt": "build this", "target": "desktop",
+                                                     "files": [fid]})
+            check(r.status_code == 200, "PC online -> the task starts")
+            t = c.get(f"/v1/tasks/{r.json()['task_id']}", headers=H).json()
+            check(t["device_id"] == "desktop-test" and t["owner"] == "phone-T",
+                  "it runs on the PC and the phone owns it (sees it, answers it)")
+            check("Recruiters post jobs" in t["prompt"] and f"upload:{fid}" in t["prompt"],
+                  "the document's text and its upload id are in the task")
+            r = c.post("/v1/tasks", headers=H, json={"prompt": "x", "target": "desktop",
+                                                     "files": ["A" * 24]})
+            check(r.status_code == 404, "an unknown/expired upload is refused")
+        finally:
+            app.state.devices._sessions.pop("desktop-test", None)
+    print(f"\nFILES TO PC PASS  ({PASS} checks)")
+
+
+if __name__ == "__main__":
+    main()

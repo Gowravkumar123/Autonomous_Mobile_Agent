@@ -951,6 +951,15 @@ class AgentController:
             if phone is not None and getattr(phone, "kind", "") in ("phone", "desktop"):
                 await phone.push(type_, **data)
 
+    async def _notify_remote_owner(self, task: Task, type_: str, data: dict) -> None:
+        """A PC task started from the phone: the user is at the PHONE, so its questions and
+        approvals go there too (they can be answered on either device)."""
+        if task.owner and task.device_id and task.owner not in (task.device_id, "admin"):
+            try:
+                await self._notify_owner(task, type_, data)
+            except Exception as e:                       # noqa: BLE001
+                log.warning("%s to the owner's phone failed: %s", type_, e)
+
     async def _close_browser(self, task: Task, session) -> None:
         try:
             png = await session.evidence()
@@ -1189,12 +1198,19 @@ class AgentController:
                 return None
             await asyncio.sleep(1.0)
 
-    async def _observe(self, device: DeviceSession) -> ScreenObservation:
+    @staticmethod
+    def _remote(task) -> bool:
+        """Started on another device (the phone) — nobody may be sitting at this one."""
+        return bool(task is not None and task.owner and task.device_id
+                    and task.owner not in (task.device_id, "admin"))
+
+    async def _observe(self, device: DeviceSession, task=None) -> ScreenObservation:
         from .. import observability as obs
         # Device latency is where this deployment hurts most (phone <-> cloud link), so
         # every observe is timed per executor kind.
         with obs.span("device.observe", **{"device.kind": getattr(device, "kind", "phone")}) as sp:
-            payload = await device.request("observe")
+            payload = await (device.request("observe", remote=True) if self._remote(task)
+                             else device.request("observe"))
             screen = ScreenObservation(**(payload.get("screen", payload)))
             obs.set_attrs(sp, **{"device.elements": len(screen.elements),
                                  "device.screenshot": bool(screen.screenshot_b64),
@@ -1359,6 +1375,8 @@ class AgentController:
                    screen: ScreenObservation | None = None) -> None:
         from .. import observability as obs
         payload = action.model_dump(mode="json")
+        if self._remote(task):
+            payload["remote"] = True          # the PC can't ask the user; it's at the phone
         err = ""
         with obs.span("device.act", **{"device.kind": getattr(device, "kind", "phone"),
                                        "device.action": action.type.value}) as sp:
@@ -1438,6 +1456,7 @@ class AgentController:
                 await device.push("approval_request", **payload)
             except Exception as e:
                 log.warning("approval push failed (will re-deliver on reconnect): %s", e)
+        await self._notify_remote_owner(task, "approval_request", payload)
         self.store.publish(task.id, "approval", decision.reason, approval=payload)
         audit(task.id, "approval_requested", decision.reason, approval=payload)
 
@@ -1507,6 +1526,7 @@ class AgentController:
                 await device.push("ask_user", **prompt)
             except Exception as e:
                 log.warning("ask_user push failed (will re-deliver on reconnect): %s", e)
+        await self._notify_remote_owner(task, "ask_user", prompt)
         fut: asyncio.Future = asyncio.get_event_loop().create_future()
         self._answers[task.id] = fut
         try:

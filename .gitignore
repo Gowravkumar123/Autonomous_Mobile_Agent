@@ -37,3 +37,6 @@ docs/architecture.html
 
 # Users' voiceprints (256 numbers per user; server-only, never committed)
 backend/voiceprints/
+
+# Documents sent from the phone for PC tasks (personal; server-only)
+backend/uploads/

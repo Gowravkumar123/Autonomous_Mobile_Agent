@@ -100,10 +100,17 @@ class VoiceConfig:
     attention_on_connect_s: float = 12.0
 
 
+# The user wants it done on their computer, not where they're talking (the phone).
+ON_PC = re.compile(r"\b(on|in|from|using|via|at)\s+(my|the)\s+(pc|laptop|computer|desktop|"
+                   r"system|windows|machine)\b|^\s*(pc|laptop|computer|desktop)\s*[:,-]", re.I)
+
+_PC_PREFIX = re.compile(r"^\s*(pc|laptop|computer|desktop)\s*[:,-]\s*", re.I)
+
+
 @dataclass
 class Backend:
     """The orchestrator surface voice may use — the same calls as the REST API."""
-    create_task: Callable[[str], Awaitable[str]]
+    create_task: Callable[..., Awaitable[str]]     # (prompt, target="") -> task id
     lookup: Callable[[str], Awaitable[Any]]
     ctl: Callable[..., Awaitable[Any]]
     subscribe: Callable[[], asyncio.Queue]
@@ -466,6 +473,7 @@ class VoiceSession:
                      overlapped: bool = False, addressed: bool = False) -> tuple[str, str]:
         if not text:
             return ("Sorry, I didn't catch that. Could you say it again, or type it?", "unclear")
+        self._heard = text                  # the user's own words (the brain may rephrase)
         addressed = addressed or self._engaged
         named = False
         if source == "voice":
@@ -723,6 +731,17 @@ class VoiceSession:
         return await start(d.command)
 
     async def _start(self, text: str) -> tuple[str, str]:
+        # "...on my PC/laptop" said to the PHONE: the task runs on the user's computer.
+        heard = getattr(self, "_heard", "")
+        if ON_PC.search(text) or ON_PC.search(heard):
+            text = _PC_PREFIX.sub("", text) or text     # the app's "PC: " marker
+            try:
+                self.task_id = await self.b.create_task(text, target="desktop")
+            except LookupError as e:          # no computer of theirs is connected
+                return (str(e), "pc_offline")
+            self.pending = Pending()
+            self._last_progress = time.monotonic()
+            return ("On it, on your PC.", "new_task")
         self.task_id = await self.b.create_task(text)
         self.pending = Pending()
         self._last_progress = time.monotonic()

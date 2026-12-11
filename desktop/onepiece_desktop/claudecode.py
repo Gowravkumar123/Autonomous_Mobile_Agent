@@ -47,7 +47,8 @@ SPEC = {
         "instructions": {"type": "string", "maxLength": 8000,
                          "description": "extra direction: stack, style, what to change/review"},
         "files": {"type": "array", "items": {"type": "string"}, "maxItems": 10,
-                  "description": "attached requirement files (paths Zoro was given)"},
+                  "description": "attached requirement files, exactly as given: a saved path, "
+                                 "or `upload:<id>` for a file sent from the phone"},
         "open_vscode": {"type": "boolean"}},
         "required": ["action", "project"], "additionalProperties": False},
     "read_only": False,
@@ -91,6 +92,12 @@ def _find_claude() -> str | None:
     return found
 
 
+def _safe_name(name: str) -> str:
+    """A plain file name (no folders, no odd characters) for a downloaded file."""
+    base = Path(name or "file").name
+    return (re.sub(r"[^\w.\- ()]+", "_", base).strip(" .") or "file")[:120]
+
+
 def _slug(name: str) -> str:
     s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
     return s[:60] or "project"
@@ -119,12 +126,14 @@ def project_dir(project: str, workspace: Path) -> Path | str:
 class ClaudeCode:
     def __init__(self, workspace: Path, inbox: Path | None = None,
                  progress: Callable[[str], None] | None = None,
-                 exe: str | list | None = None, vscode: str | None = None):
+                 exe: str | list | None = None, vscode: str | None = None,
+                 fetch: Callable[[str, Path], Path] | None = None):
         self.workspace = workspace
         self.inbox = inbox or (workspace / "inbox")
         self.progress = progress or (lambda s: None)
         self.exe = exe if exe is not None else _find_claude()
         self.vscode = vscode if vscode is not None else shutil.which("code")
+        self.fetch = fetch      # (upload id, inbox) -> local file: a document sent from the phone
         self._proc: subprocess.Popen | None = None
         self._cancelled = False
         self._lock = threading.Lock()
@@ -316,8 +325,17 @@ class ClaudeCode:
         out = []
         inbox = self.inbox.resolve()
         for f in files[:10]:
+            f = str(f)
+            if f.startswith("upload:"):
+                # Sent from the phone: download it from the server into the inbox first.
+                if self.fetch is None:
+                    return "can't fetch files sent from the phone here"
+                try:
+                    f = str(self.fetch(f[len("upload:"):], self.inbox))
+                except Exception as e:                       # noqa: BLE001
+                    return f"couldn't download the file sent from the phone: {str(e)[:160]}"
             try:
-                src = Path(str(f)).resolve()
+                src = Path(f).resolve()
             except OSError:
                 return f"can't read {f}"
             if inbox not in src.parents or not src.is_file():

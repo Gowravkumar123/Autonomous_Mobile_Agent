@@ -67,6 +67,39 @@ object ZoroApi {
         }
     }
 
+    /** Upload a document (PDF / Word / text) for a task on the PC. [done]: (id, error). */
+    fun upload(ctx: Context, name: String, bytes: ByteArray, done: (String?, String?) -> Unit) {
+        val body = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("file", name,
+                bytes.toRequestBody("application/octet-stream".toMediaType()))
+            .build()
+        val req = Request.Builder().url("${Auth.httpUrl(ctx)}/v1/files").withAuth(ctx)
+            .post(body).build()
+        http.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = done(null, e.message ?: "network error")
+            override fun onResponse(call: Call, response: Response) {
+                val text = response.body?.string().orEmpty(); val code = response.code
+                response.close()
+                val json = runCatching { JSONObject(text) }.getOrNull()
+                if (code in 200..299 && json != null) done(json.optString("id"), null)
+                else done(null, detail(json) ?: "upload failed ($code)")
+            }
+        })
+    }
+
+    /** Start a task on the user's PC with attached documents (ids from [upload]). */
+    fun startOnPc(ctx: Context, prompt: String, files: List<String>, done: (String?, String?) -> Unit) {
+        val body = JSONObject().put("prompt", prompt).put("target", "desktop")
+            .put("files", org.json.JSONArray(files))
+        post(ctx, "/v1/tasks", body) { code, json, err ->
+            when {
+                err != null -> done(null, err)
+                code !in 200..299 -> done(null, detail(json) ?: "server error $code")
+                else -> done(json?.optString("task_id"), null)
+            }
+        }
+    }
+
     /** Stop everything this phone started (also the kill switch for running tasks). */
     fun stop(ctx: Context, done: (Boolean) -> Unit = {}) {
         post(ctx, "/stop", JSONObject()) { code, _, err -> done(err == null && code in 200..299) }

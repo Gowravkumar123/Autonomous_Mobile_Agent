@@ -49,3 +49,4 @@ opentelemetry-exporter-otlp-proto-http
 # nothing extra). Pulls PyAV; works on Linux servers (some locked-down Windows boxes block
 # PyAV's DLLs, in which case /v1/voice/{id}/webrtc returns 501).
 aiortc
+pypdf>=5

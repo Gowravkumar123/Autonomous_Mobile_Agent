@@ -235,7 +235,7 @@ def build_react_graph(controller):
                 continue
             offline_waits = 0
             try:
-                screen = await c._observe(device)
+                screen = await c._observe(device, task)
             except (asyncio.TimeoutError, RuntimeError, OSError) as e:
                 disconnects += 1
                 if disconnects > 6:
@@ -428,6 +428,9 @@ def build_react_graph(controller):
                                                  "progress — the task may already be done. Please check."])
                 except Exception:
                     pass
+            await c._notify_remote_owner(task, "ask_user", {
+                "task_id": task.id, "questions": ["I repeated the same step a few times without "
+                                                  "progress on your PC — please check it."]})
             task.set_state(TaskState.WAITING_FOR_USER,
                            f"repeated '{task.history[-1]}' without progress — please check")
             updates["status"] = "waiting"
@@ -733,7 +736,7 @@ def build_react_graph(controller):
                 # executing. If the target button / amount / app changed while the user was
                 # deciding, the approval no longer describes what we'd do -> invalidate and
                 # let the loop re-decide (which re-requests approval for the new state).
-                fresh = await c._observe(device)
+                fresh = await c._observe(device, task)
                 if action_binding(action, fresh) != bound_hash:
                     c.invalidate_approval(task, bound_hash,
                                           "screen changed after approval (target/amount differ)")

@@ -116,12 +116,13 @@ class LocalTools:
     (approved PowerShell/Python, run in the Zoro workspace)."""
 
     def __init__(self, canva, workspace: Path | None = None, desktop=None, camera=None,
-                 progress=None):
+                 progress=None, fetch=None):
         self.canva = canva
         self.workspace = workspace or (HOME / "workspace")
         self.desktop = desktop            # () -> WindowsDesktop (Zoro's browser lives there)
         self.camera = camera              # async (args) -> result: the app's webcam capture
         self.progress = progress          # async (text) -> None: a line in the app's timeline
+        self.fetch = fetch                # (upload id, folder) -> Path: a file sent from the phone
         self._claude = None               # ClaudeCode while pc.claude runs (Stop cancels it)
 
     def cancel(self) -> None:
@@ -170,7 +171,7 @@ class LocalTools:
             def progress(text: str) -> None:
                 if self.progress is not None:
                     asyncio.run_coroutine_threadsafe(self.progress(text), loop)
-            self._claude = cc = ClaudeCode(self.workspace, progress=progress)
+            self._claude = cc = ClaudeCode(self.workspace, progress=progress, fetch=self.fetch)
             try:
                 return await loop.run_in_executor(None, cc.run, dict(args))
             finally:
@@ -246,7 +247,8 @@ class Engine:
         self.local_tools = LocalTools(self.canva, self.home / "workspace",
                                       desktop=lambda: self.desktop,
                                       camera=self.camera_capture,
-                                      progress=self._tool_progress)
+                                      progress=self._tool_progress,
+                                      fetch=self.download_upload)
         self._camera_pending: dict[str, asyncio.Future] = {}
         self.camera_dir = Path.home() / "Pictures" / "Zoro"      # where captures are saved
         self.voice = None                  # VoiceRelay while a voice conversation streams
@@ -761,6 +763,29 @@ class Engine:
             raise RuntimeError(f"server said {r.status_code}: {r.text[:200]}")
         return r.json()
 
+    def download_upload(self, fid: str, folder: Path) -> Path:
+        """Fetch a document the user sent from their phone (runs in a worker thread)."""
+        import re as _re
+
+        import httpx
+        if not _re.match(r"^[A-Za-z0-9_-]{16,64}$", fid or ""):
+            raise ValueError("bad file id")
+        with httpx.Client(timeout=60, follow_redirects=False) as c:
+            r = c.get(f"{self.cfg['server'].rstrip('/')}/v1/files/{fid}",
+                      headers={"Authorization": f"Bearer {self.cfg['token']}"})
+        if r.status_code != 200:
+            raise RuntimeError(f"server said {r.status_code}")
+        if len(r.content) > 25 * 1024 * 1024:
+            raise RuntimeError("file too large")
+        m = _re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)', r.headers.get("content-disposition", ""))
+        from urllib.parse import unquote
+        from .claudecode import _safe_name
+        name = _safe_name(unquote(m.group(1)) if m else "attachment")
+        folder.mkdir(parents=True, exist_ok=True)
+        dst = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{name}"
+        dst.write_bytes(r.content)
+        return dst
+
     async def _tool_progress(self, text: str) -> None:
         if self.task_id:
             await self.emit({"type": "step", "task_id": self.task_id, "kind": "note",
@@ -972,6 +997,13 @@ class Engine:
             return ""
         if exe in self._denied:
             return f"refused: the user did not allow Zoro to use {exe}"
+        if getattr(self.agent, "remote_task", False):
+            # A task from the phone: the user isn't at this PC to answer. App access stays
+            # a decision made ON this PC (the server can't grant it), so stop and say how.
+            self.safety.log({"event": "remote_needs_permission", "exe": exe})
+            return (f"refused: {exe} isn't allowed on this PC yet, and the user is on their "
+                    f"phone. Tell them: open the Zoro app on the PC once and allow {exe} "
+                    "('Always'), or ask for it when they're at the PC. Don't retry.")
         decision = await self.ask_permission(exe, title)
         if decision in ("once", "always"):
             self.perms.grant(exe, decision)
