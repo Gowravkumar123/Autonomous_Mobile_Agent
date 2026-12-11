@@ -130,6 +130,35 @@ def _open_dialogs(doc, limit: int = 2) -> list:
         return []
 
 
+def _doc_text(c) -> str | None:
+    """The whole text of a document / multi-line field (None if it can't be read)."""
+    try:
+        vp = _pattern(c, "ValuePattern")
+        if vp is not None:
+            return vp.Value or ""
+        tp = _pattern(c, "TextPattern")
+        if tp is not None:
+            return tp.DocumentRange.GetText(-1) or ""
+    except Exception:
+        pass
+    return None
+
+
+def _norm(s: str) -> str:
+    return (s or "").replace("\r", "").strip()
+
+
+def _is_document(c, role: str) -> bool:
+    """A document the user may have written in (Notepad, WordPad...): a Document, or a
+    native edit that already holds several lines. Typing replaces ALL of its text."""
+    if role == "Document":
+        return True
+    if role == "Edit":
+        text = _doc_text(c) or ""
+        return "\n" in text or "\r" in text
+    return False
+
+
 def _is_password(c) -> bool:
     try:
         return bool(c.IsPassword)
@@ -251,6 +280,7 @@ class WindowsDesktop:
         self.screenshots = screenshots
         self.target_hwnd = 0
         self._launched: dict[str, int] = {}     # app key -> window this companion opened
+        self._wrote: set[str] = set()           # text Zoro typed (it may replace only that)
         # Zoro's own browser over DevTools (webdrive.ZoroBrowser), set by the engine. While
         # `web_active`, observe/act go to it instead of UI Automation + the real mouse.
         self.web = None
@@ -696,6 +726,17 @@ class WindowsDesktop:
                     return {"ok": False, "error": "no editable field to type into"}
                 if _is_password(target):
                     return {"ok": False, "error": "refused: the user must type secrets themselves"}
+                # Typing REPLACES the field's text. Live: "open Notepad and type ..." landed
+                # in a restored tab of the user's unsaved notes and wiped them. In a native
+                # document, only replace text that is empty or that Zoro itself wrote.
+                trole = (target.ControlTypeName or "").removesuffix("Control")
+                if exe not in BROWSERS and _is_document(target, trole):
+                    have = _norm(_doc_text(target) or "")
+                    if have and have not in self._wrote:
+                        return {"ok": False, "error": "refused: this document already has text "
+                                "Zoro didn't write (likely the user's) and typing would replace "
+                                "it — open a new, empty document instead (open_app the app again)"}
+                    self._wrote.add(_norm(text))
                 vp = _pattern(target, "ValuePattern")
                 if vp is not None and not vp.IsReadOnly:
                     vp.SetValue(text)
@@ -959,8 +1000,12 @@ class WindowsDesktop:
             hw = self._launched.get(key)
             if hw and user32.IsWindow(hw):
                 self.target_hwnd = hw
-                return {"ok": True}
-            return self._launch(key, name)
+                r = {"ok": True}
+            else:
+                r = self._launch(key, name)
+            if r.get("ok") and key == "notepad":
+                self._blank_tab(self.target_hwnd)
+            return r
         if len(q) < 4:
             return {"ok": False, "error": f"'{name}' is too vague to pick a window"}
         matches = [w for w in self._windows()
@@ -975,6 +1020,27 @@ class WindowsDesktop:
             return {"ok": True}
         return {"ok": False, "error": f"no open window matches '{name}', and it is not a "
                                       f"configured app ({', '.join(sorted(self.apps)) or 'none'})"}
+
+    def _blank_tab(self, hwnd: int) -> None:
+        """Windows 11 Notepad reopens the user's previous tabs (unsaved notes included)
+        and shows one of them. Start a new, empty tab so Zoro writes there, not over them."""
+        import uiautomation as auto
+        try:
+            win = auto.ControlFromHandle(hwnd)
+            doc = win.DocumentControl(searchDepth=12)
+            if not doc.Exists(1, 0.2):
+                return
+            have = _norm(_doc_text(doc) or "")
+            if not have or have in self._wrote or self.input_mode != "mouse":
+                return
+            win.SetActive()
+            time.sleep(0.2)
+            if user32.GetForegroundWindow() != hwnd:
+                return                      # never send keys to someone else's window
+            auto.SendKeys("{Ctrl}n", waitTime=0.05)
+            time.sleep(0.6)
+        except Exception as e:
+            log.debug("notepad new tab failed: %s", e)
 
     def _launch(self, key: str, name: str, cmd: str = "") -> dict:
         cmd = cmd or self.apps[key]

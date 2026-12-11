@@ -437,6 +437,50 @@ def unit_open_app() -> None:
         uia.exe_of_pid, uia.subprocess.Popen, uia.user32.IsWindow = real_exe, real_popen, real_iswin
 
 
+def unit_keeps_user_text() -> None:
+    """Live (2026-12-11): 'open Notepad and type ...' landed in a restored tab of the
+    user's unsaved notes and REPLACED them. Typing may only replace text Zoro wrote."""
+    import uiautomation as auto
+    import onepiece_desktop.uia as uia
+
+    class VP:
+        def __init__(self, v): self.Value, self.IsReadOnly = v, False
+        def SetValue(self, v): self.Value = v
+
+    class Doc:
+        ControlTypeName, IsPassword, NativeWindowHandle = "DocumentControl", False, 0
+        def __init__(self, v): self.vp = VP(v)
+        def GetPattern(self, pid): return self.vp if pid == auto.PatternId.ValuePattern else None
+
+    class Win:
+        ProcessId, NativeWindowHandle = 20, 2
+    real_exe = uia.exe_of_pid
+    uia.exe_of_pid = lambda pid: "notepad.exe"
+    try:
+        d = WindowsDesktop(safety(allowed_processes={"notepad.exe"}))
+        d._target = lambda: Win()
+        users = Doc("my notes\r\nsecret stuff")
+        d._refs, d._meta = {0: users}, {0: {"role": "Document", "password": False, "label": ""}}
+        r = d.act({"type": "type", "ref": 0, "text": "Hello from Zoro"})
+        check(not r["ok"] and "didn't write" in r["error"]
+              and users.vp.Value == "my notes\r\nsecret stuff",
+              "typing into a document with the user's text is refused (text untouched)")
+        blank = Doc("")
+        d._refs[0] = blank
+        check(d.act({"type": "type", "ref": 0, "text": "Hello from Zoro"})["ok"]
+              and blank.vp.Value == "Hello from Zoro", "an empty document is typed into")
+        check(d.act({"type": "type", "ref": 0, "text": "Hello again"})["ok"]
+              and blank.vp.Value == "Hello again", "...and Zoro may rewrite its own text")
+        field = Doc("old query")
+        field.ControlTypeName = "EditControl"
+        d._refs[0], d._meta[0]["role"] = field, "Edit"
+        check(d.act({"type": "type", "ref": 0, "text": "new query"})["ok"]
+              and field.vp.Value == "new query", "a one-line field is still replaced as before")
+        d.close()
+    finally:
+        uia.exe_of_pid = real_exe
+
+
 def unit_closed_window() -> None:
     """Live: the user closed Zoro's Chrome window; the agent kept reopening browsers.
     It must be TOLD the window was closed, and must not adopt another (user's) window."""
@@ -586,6 +630,7 @@ async def main() -> None:
     unit_xy_click_guard()
     unit_safety()
     unit_open_app()
+    unit_keeps_user_text()
     unit_closed_window()
     unit_covered_page()
     await unit_adapter()
