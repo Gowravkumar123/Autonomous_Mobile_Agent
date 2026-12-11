@@ -8,6 +8,7 @@ are passed as JSON (structured > prose for reliable tool use).
 from __future__ import annotations
 
 import json
+import re
 
 from ..mobile.schema import ScreenObservation
 
@@ -398,6 +399,30 @@ API_HINT = (
     "you couldn't confirm. If a needed tool is missing or denied, say so with `fail`.\n")
 
 
+_SEARCHY = re.compile(r"search", re.I)
+
+
+def _pick_elements(els: list, limit: int) -> list:
+    """The `limit` most useful elements, kept in screen order. A plain first-N cut loses
+    whatever sits deep in the tree — live on Zepto the search box was node ~250, after
+    every product card, so the agent never saw it and tapped guessed spots for a minute.
+    Search/text fields first, then labelled controls, then text, then bare containers."""
+    if len(els) <= limit:
+        return list(els)
+
+    def rank(e) -> int:
+        label = f"{e.text or ''} {e.desc or ''} {e.resource_id or ''}"
+        if e.editable or _SEARCHY.search(label):
+            return 0
+        if (e.clickable or e.scrollable) and label.strip():
+            return 1
+        if (e.text or e.desc):
+            return 2
+        return 3 if not (e.clickable or e.scrollable) else 2
+    keep = sorted(range(len(els)), key=lambda i: (rank(els[i]), i))[:limit]
+    return [els[i] for i in sorted(keep)]
+
+
 def build_action_user(goal: str, facts: dict, plan_summary: str,
                       history: list[str], screen: ScreenObservation,
                       max_elements: int = 70, max_text: int = 70,
@@ -411,7 +436,7 @@ def build_action_user(goal: str, facts: dict, plan_summary: str,
         s = s or ""
         return s[:max_text] + "…" if len(s) > max_text else s
 
-    shown = screen.elements[:max_elements]
+    shown = _pick_elements(screen.elements, max_elements)
     elements = [
         {
             "ref": e.ref, "parent": e.parent, "depth": e.depth,

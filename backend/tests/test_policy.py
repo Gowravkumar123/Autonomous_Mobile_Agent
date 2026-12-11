@@ -182,6 +182,44 @@ def test_turning_the_pc_off_is_never_automatic():
     assert d.allow and not d.needs_approval             # a search is not a power command
 
 
+def test_offer_wording_is_not_a_purchase():
+    """Live on Zepto: tapping the 'buy any 3, get additional 20% off' chip paused the task
+    as a payment hand-over. Offer chips aren't purchases; real buy/pay buttons still are."""
+    pe = PolicyEngine(spend_threshold=0)
+    screen = _screen(UiElement(ref=0, role="ViewGroup", desc="Buy 1, Get 1", clickable=True),
+                     UiElement(ref=1, role="ViewGroup", desc="Buy More Save More", clickable=True),
+                     UiElement(ref=2, role="Button", text="buy any 3, get additional 20% off",
+                               clickable=True),
+                     UiElement(ref=3, role="ViewGroup", desc="Buy 1 Get 1 Free", clickable=True),
+                     UiElement(ref=4, role="Button", text="Buy now", clickable=True),
+                     UiElement(ref=5, role="Button", text="Place order", clickable=True))
+    for ref in (0, 1, 2, 3):
+        d = pe.evaluate(AgentAction(type=ActionType.TAP, ref=ref), screen)
+        assert d.allow and not d.needs_approval, (ref, d.reason)
+    for ref in (4, 5):
+        d = pe.evaluate(AgentAction(type=ActionType.TAP, ref=ref), screen)
+        assert d.needs_approval and d.risk_level == 4, ref
+    # An unidentified tap with only offer text on screen is not "near a pay button".
+    offers = ScreenObservation(app_package="x", activity="y", elements=[],
+                               ocr_items=[{"text": "Buy 1 Get 1 Free", "x": 0.2, "y": 0.8}])
+    d = pe.evaluate(AgentAction(type=ActionType.TAP_XY, x=0.5, y=0.3), offers)
+    assert d.allow and not d.needs_approval, d.reason
+
+
+def test_prompt_keeps_the_search_box_on_long_screens():
+    """Live on Zepto: the search box was ~node 250, after every product card; a first-55
+    cut hid it and the agent tapped guessed spots for a minute."""
+    from app.llm.prompts import _pick_elements
+    els = [UiElement(ref=i, role="TextView", text=f"product {i}") for i in range(120)]
+    els += [UiElement(ref=120 + i, role="ViewGroup") for i in range(40)]
+    els.append(UiElement(ref=200, role="Button", desc="Atta & More",
+                         resource_id="homepage-search-box", clickable=True))
+    picked = _pick_elements(els, 55)
+    refs = [e.ref for e in picked]
+    assert len(picked) == 55 and 200 in refs and refs == sorted(refs)
+    assert not any(120 <= r < 160 for r in refs)        # bare containers go first
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

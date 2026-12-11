@@ -117,7 +117,7 @@ class PolicyEngine:
                     action, 4, "tap on an unidentified spot while a pay button is on screen",
                     screen_text, _detect_amount(_all_text(screen)))
             label = label or ""
-            if _contains_word(label, FINANCIAL_ACTION):
+            if _contains_word(_money_label(label), FINANCIAL_ACTION):
                 amount = _detect_amount(label) or _detect_amount(_all_text(screen))
                 if self._amount_requires_approval(amount):
                     return self._as_approval(action, 4, f"financial action: {label!r}",
@@ -126,7 +126,7 @@ class PolicyEngine:
                 return self._as_approval(action, 3, f"external commitment: {label!r}", screen_text)
         if action.type in (ActionType.TAP, ActionType.DOUBLE_TAP):
             label = _element_label(action.ref, screen)
-            if _contains(label, FINANCIAL_ACTION):
+            if _contains(_money_label(label), FINANCIAL_ACTION):
                 amount = _detect_amount(screen_text)
                 if self._amount_requires_approval(amount):
                     return self._as_approval(action, 4, f"financial action: {label!r}",
@@ -181,14 +181,25 @@ def _contains_word(haystack: str, needles: list[str]) -> bool:
     return any(re.search(rf"(?<![a-z]){re.escape(n)}(?![a-z])", haystack) for n in needles)
 
 
+# Offer wording, not a purchase: "Buy 1 Get 1 Free", "buy any 3, get additional 20% off",
+# "Buy More Save More" are filter chips / banners on shopping home pages. Live on Zepto a
+# tap on one paused the task as a payment hand-over. "Buy now" / "Pay" still count.
+_PROMO = re.compile(r"\bbuy\s+(?:any\s+)?(?:\d+|one|two|three|four|five)\b|\bbuy\s+more\b", re.I)
+
+
+def _money_label(label: str) -> str:
+    return _PROMO.sub(" ", label or "")
+
+
 def _all_text(screen: ScreenObservation) -> str:
     return (_screen_text(screen) + " " +
             " ".join(str(o.get("text", "")) for o in screen.ocr_items)).lower()
 
 
 def _shows_pay_button(screen: ScreenObservation) -> bool:
-    return any(_contains_word(str(o.get("text", "")).lower(), FINANCIAL_ACTION)
-               for o in screen.ocr_items) or _contains_word(_screen_text(screen), FINANCIAL_ACTION)
+    return any(_contains_word(_money_label(str(o.get("text", "")).lower()), FINANCIAL_ACTION)
+               for o in screen.ocr_items) or \
+        _contains_word(_money_label(_screen_text(screen)), FINANCIAL_ACTION)
 
 
 def _label_at(x: float | None, y: float | None, screen: ScreenObservation) -> str | None:
