@@ -74,7 +74,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cardArea: LinearLayout
     private lateinit var composer: View
     private lateinit var input: EditText
-    private lateinit var targetBtn: android.widget.Button
     private var onPc = false
     // Documents sent from the phone to the PC (requirements for a Claude Code build).
     private val attached = mutableListOf<Pair<String, String>>()     // upload id, name
@@ -213,6 +212,9 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(10), dp(10), dp(10))
             background = GradientDrawable().apply { setColor(panelC) }
         }
+        bar.addView(text("Z", 16f, accentInk, bold = true).apply {
+            gravity = Gravity.CENTER; background = round(accent, 16)
+        }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { rightMargin = dp(10) })
         bar.addView(text("Zoro", 20f, ink, bold = true))
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -226,13 +228,15 @@ class MainActivity : AppCompatActivity() {
         pill.addView(statusText)
         bar.addView(pill, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) })
         bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        bar.addView(button("Talk") {
-            if (!hasMic()) { askMic(); return@button }
+        bar.addView(pill("🎧  Talk") {
+            if (!hasMic()) { askMic(); return@pill }
             AgentForegroundService.converse(this)
             toast("Hands-free: just talk. Tap Talk again to end.")
         })
-        bar.addView(button("Settings") { show(if (screen == "settings") "chat" else "settings") },
-                    LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
+        bar.addView(text("⚙", 20f, ink).apply {
+            gravity = Gravity.CENTER; background = round(panelC, 18, line)
+            setOnClickListener { show(if (screen == "settings") "chat" else "settings") }
+        }, LinearLayout.LayoutParams(dp(38), dp(38)).apply { leftMargin = dp(8) })
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         wrap.addView(bar)
         wrap.addView(View(this).apply { setBackgroundColor(line) }, LinearLayout.LayoutParams(-1, dp(1)))
@@ -367,10 +371,7 @@ class MainActivity : AppCompatActivity() {
             background = round(panelC, 14, line)
         }
         messages.addView(setupCard, lp(bottom = 12))
-        messages.addView(text("Ask me anything, or tell me what to do on this phone — " +
-            "\"play a Telugu song\", \"take a photo in 5 seconds\", \"book two movie tickets, " +
-            "stop before payment\".", 14f, muted).apply { gravity = Gravity.CENTER
-            setPadding(dp(8), dp(6), dp(8), dp(10)) })
+        messages.addView(welcome(), lp(top = 8, bottom = 10))
         chatScroll.addView(messages)
         col.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))
         cardArea = LinearLayout(this).apply {
@@ -382,47 +383,147 @@ class MainActivity : AppCompatActivity() {
         return col
     }
 
+    private fun welcome(): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(8), dp(18), dp(8), dp(8))
+        }
+        box.addView(text("Z", 26f, accentInk, bold = true).apply {
+            gravity = Gravity.CENTER; background = round(accent, 30)
+        }, LinearLayout.LayoutParams(dp(60), dp(60)))
+        box.addView(text("Hi, I'm Zoro", 20f, ink, bold = true).apply { gravity = Gravity.CENTER },
+                    lp(top = 12))
+        box.addView(text("Ask me anything, or tell me what to do — here on your phone or on " +
+            "your PC.", 14f, muted).apply { gravity = Gravity.CENTER }, lp(top = 4, bottom = 14))
+        listOf("Play a Telugu song", "Take a photo in 5 seconds",
+               "On my PC, open Notepad and write a to-do list",
+               "What's the weather in Hyderabad?").forEach { s ->
+            box.addView(text(s, 14f, ink).apply {
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = round(panelC, 14, line)
+                setOnClickListener { input.setText(s); input.setSelection(s.length); input.requestFocus() }
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+        return box
+    }
+
     private fun composerBar(): View {
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.BOTTOM
-            setPadding(dp(10), dp(8), dp(10), dp(10))
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(10))
             setBackgroundColor(panelC)
+        }
+        // Row 1: where new requests run (this phone / the PC) + attach documents.
+        val tools = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
+        onPc = getSharedPreferences("agent", MODE_PRIVATE).getBoolean("run_on_pc", false)
+        val seg = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = round(bg, 18, line)
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+        }
+        segPhone = segment("📱  Phone") { setTarget(false) }
+        segPc = segment("💻  PC") { setTarget(true) }
+        seg.addView(segPhone); seg.addView(segPc)
+        tools.addView(seg)
+        tools.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        tools.addView(pill("📎  Attach") {
+            pickDocs.launch(arrayOf("application/pdf",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "text/*", "application/json"))
+        })
+        wrap.addView(tools, lp(bottom = 8))
+        attachRow = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        wrap.addView(attachRow, lp(bottom = 6))
+        // Row 2: the message box (full width) + round mic / send / stop.
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM
         }
         input = EditText(this).apply {
             hint = "Message Zoro…"
             setHintTextColor(muted); setTextColor(ink); textSize = 15f
-            background = round(bg, 20, line)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            maxLines = 4
+            background = round(bg, 22, line)
+            setPadding(dp(16), dp(11), dp(16), dp(11))
+            minHeight = dp(44); maxLines = 5
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         }
-        // Where new requests run: this phone, or the user's PC (the Zoro desktop app).
-        onPc = getSharedPreferences("agent", MODE_PRIVATE).getBoolean("run_on_pc", false)
-        targetBtn = button(if (onPc) "PC" else "Phone") {
-            onPc = !onPc
-            getSharedPreferences("agent", MODE_PRIVATE).edit().putBoolean("run_on_pc", onPc).apply()
-            targetBtn.text = if (onPc) "PC" else "Phone"
-            step(if (onPc) "New requests will run on your PC." else "New requests will run on this phone.")
-        }
-        bar.addView(targetBtn, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
-        bar.addView(button("📎") {
-            pickDocs.launch(arrayOf("application/pdf",
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                "text/*", "application/json"))
-        }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
         bar.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
-        micBtn = button("Mic") { pushToTalk() }
-        bar.addView(micBtn, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
-        sendBtn = button("Send", "primary") { send() }
-        bar.addView(sendBtn, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
-        stopBtn = button("Stop", "danger") { stopAll() }.apply { visibility = View.GONE }
-        bar.addView(stopBtn, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
-        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        wrap.addView(View(this).apply { setBackgroundColor(line) }, LinearLayout.LayoutParams(-1, dp(1)))
+        micBtn = roundBtn("🎙", accentSoft, ink) { pushToTalk() }
+        bar.addView(micBtn, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(8) })
+        sendBtn = roundBtn("➤", accent, accentInk) { send() }
+        bar.addView(sendBtn, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(8) })
+        stopBtn = roundBtn("■", danger, Color.WHITE) { stopAll() }.apply { visibility = View.GONE }
+        bar.addView(stopBtn, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(8) })
         wrap.addView(bar)
-        return wrap
+        renderTarget()
+        val outer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        outer.addView(View(this).apply { setBackgroundColor(line) }, LinearLayout.LayoutParams(-1, dp(1)))
+        outer.addView(wrap)
+        return outer
+    }
+
+    private lateinit var segPhone: TextView
+    private lateinit var segPc: TextView
+    private lateinit var attachRow: LinearLayout
+
+    private fun segment(label: String, onClick: () -> Unit) = text(label, 13f, muted).apply {
+        setPadding(dp(14), dp(7), dp(14), dp(7))
+        setOnClickListener { onClick() }
+    }
+
+    private fun pill(label: String, onClick: () -> Unit) = text(label, 13f, ink).apply {
+        setPadding(dp(14), dp(8), dp(14), dp(8))
+        background = round(panelC, 18, line)
+        setOnClickListener { onClick() }
+    }
+
+    private fun roundBtn(label: String, fill: Int, fg: Int, onClick: () -> Unit) = Button(this).apply {
+        text = label; textSize = 17f; isAllCaps = false; stateListAnimator = null
+        setTextColor(fg); setPadding(0, 0, 0, 0)
+        minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+        background = round(fill, 22)
+        setOnClickListener { onClick() }
+    }
+
+    private fun setTarget(pc: Boolean) {
+        if (pc == onPc) return
+        onPc = pc
+        getSharedPreferences("agent", MODE_PRIVATE).edit().putBoolean("run_on_pc", onPc).apply()
+        renderTarget()
+        step(if (onPc) "New requests will run on your PC." else "New requests will run on this phone.")
+    }
+
+    private fun renderTarget() {
+        listOf(segPhone to !onPc, segPc to onPc).forEach { (v, on) ->
+            v.background = if (on) round(panelC, 15, line) else null
+            v.setTextColor(if (on) ink else muted)
+            v.setTypeface(null, if (on) Typeface.BOLD else Typeface.NORMAL)
+        }
+        if (::input.isInitialized && !running())
+            input.hint = if (onPc) "Ask Zoro to do something on your PC…" else "Message Zoro…"
+    }
+
+    private fun renderAttached() {
+        attachRow.removeAllViews()
+        attachRow.visibility = if (attached.isEmpty()) View.GONE else View.VISIBLE
+        attached.toList().forEach { (id, name) ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(6), dp(6), dp(6))
+                background = round(accentSoft, 12)
+            }
+            row.addView(text("📄  $name", 13f, ink).apply { maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(text("✕", 15f, muted).apply {
+                setPadding(dp(10), dp(2), dp(10), dp(2))
+                setOnClickListener { attached.removeAll { it.first == id }; renderAttached() }
+            })
+            attachRow.addView(row, lp(bottom = 4))
+        }
+        if (attached.isNotEmpty())
+            attachRow.addView(text("Attached files go to your PC when you send.", 12f, muted))
     }
 
     private fun bubble(s: String, mine: Boolean, tone: Int? = null) {
@@ -432,7 +533,8 @@ class MainActivity : AppCompatActivity() {
         }
         val t = text(s, 15f, ink).apply {
             setPadding(dp(13), dp(9), dp(13), dp(9))
-            background = if (mine) round(accentSoft, 16) else round(panelC, 16, tone ?: line)
+            background = if (mine) round(accent, 18) else round(panelC, 18, tone ?: line)
+            if (mine) setTextColor(accentInk)
             setTextIsSelectable(true)
             maxWidth = (resources.displayMetrics.widthPixels * 0.82).toInt()
         }
@@ -457,7 +559,11 @@ class MainActivity : AppCompatActivity() {
     private fun syncButtons() {
         val r = running()
         stopBtn.visibility = if (r) View.VISIBLE else View.GONE
-        input.hint = if (r) "Tell Zoro something about this task…" else "Message Zoro…"
+        input.hint = when {
+            r -> "Tell Zoro something about this task…"
+            onPc -> "Ask Zoro to do something on your PC…"
+            else -> "Message Zoro…"
+        }
     }
 
     private fun send() {
@@ -476,7 +582,7 @@ class MainActivity : AppCompatActivity() {
     private fun sendDocsToPc(s: String) {
         val files = attached.map { it.first }
         val names = attached.joinToString(", ") { it.second }
-        attached.clear()
+        attached.clear(); renderAttached()
         val ask = s.ifEmpty { "Analyse the attached requirements and build the project." }
         bubble("💻 $ask\n📎 $names", mine = true)
         sendBtn.isEnabled = false
@@ -507,7 +613,7 @@ class MainActivity : AppCompatActivity() {
                         if (id.isNullOrEmpty()) step("Couldn't upload $name: $err", danger)
                         else {
                             attached += id to name
-                            step("📎 $name attached — it goes to your PC when you send")
+                            renderAttached()
                         }
                     }
                 }
@@ -854,9 +960,9 @@ class MainActivity : AppCompatActivity() {
         if (listening) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) { toast("Speech recognition isn't available"); return }
         listening = true
-        micBtn.text = "Listening…"; micBtn.background = round(accentSoft, 10, accent)
+        micBtn.text = "●"; micBtn.background = round(danger, 22); micBtn.setTextColor(Color.WHITE)
         val rec = SpeechRecognizer.createSpeechRecognizer(this)
-        val done = { rec.destroy(); listening = false; micBtn.text = "Mic"; micBtn.background = round(panelC, 10, line) }
+        val done = { rec.destroy(); listening = false; micBtn.text = "🎙"; micBtn.background = round(accentSoft, 22); micBtn.setTextColor(ink) }
         rec.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle?) {
                 val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
