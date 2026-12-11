@@ -458,7 +458,7 @@ class AgentForegroundService : Service() {
         const val ACTION_CONVERSE = "com.quantumleap.agent.CONVERSE"
         const val EXTRA_PROMPT = "prompt"
         const val EXTRA_RISK = "risk"
-        private const val CONVERSATION_IDLE_MS = 45_000L
+        private const val CONVERSATION_IDLE_MS = 30_000L
 
         fun keepAlive(ctx: Context) = start(ctx, null, null)
         fun askUser(ctx: Context, q: String) = start(ctx, ACTION_ASK, q)

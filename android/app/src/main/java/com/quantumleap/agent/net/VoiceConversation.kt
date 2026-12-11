@@ -68,9 +68,15 @@ class VoiceConversation(
             .header("Authorization", "Bearer $token").build()
         ws = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                // Like the desktop: this talk was opened by "Hey Zoro" / Talk, so what the
+                // user says until it ends is FOR Zoro, no name needed. (Live: the server
+                // never heard the on-phone wake word, so after 12 s it ignored the user's
+                // own "Can you send WhatsApp message to …" as not addressed.)
+                webSocket.send(JSONObject().put("type", "engaged").put("on", true).toString())
                 startAudio()
             }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                listener.onActivity()                       // Zoro is talking
                 track?.write(bytes.toByteArray(), 0, bytes.size)
             }
             override fun onMessage(webSocket: WebSocket, text: String) = handle(JSONObject(text))
@@ -106,7 +112,10 @@ class VoiceConversation(
     fun interrupt() { ws?.send(JSONObject().put("type", "interrupt").toString()) }
 
     private fun handle(m: JSONObject) {
-        listener.onActivity()
+        // Keeps the talk open: the user's VERIFIED speech (final transcripts come only after
+        // the voiceprint check) and Zoro's replies. Not partial transcripts — those are any
+        // voice in the room, and kept the phone listening to a TV for good.
+        if (m.optString("type") != "transcript" || m.optBoolean("final")) listener.onActivity()
         when (m.optString("type")) {
             "ready" -> listener.onState("live")
             "transcript" -> listener.onTranscript(m.optString("text"), m.optBoolean("final"))
