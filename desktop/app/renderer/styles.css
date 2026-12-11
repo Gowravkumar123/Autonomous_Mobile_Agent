@@ -147,3 +147,9 @@ main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 380px; min-
 .cam-flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
 .cam-flash.flash { animation: camflash .45s ease-out; }
 @keyframes camflash { from { opacity: .9; } to { opacity: 0; } }
+
+/* attachments (requirement documents for Zoro) */
+.attachments { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 16px 0; background: var(--panel); border-top: 1px solid var(--line); }
+.attach-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; }
+.attach-chip button { padding: 0 6px; line-height: 1.2; }
+#attachBtn { padding: 0 10px; font-size: 16px; }

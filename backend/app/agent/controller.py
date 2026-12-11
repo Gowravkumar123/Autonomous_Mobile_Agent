@@ -390,7 +390,9 @@ class AgentController:
         if device is None:
             return {"ok": False, "error": "device not connected"}
         try:
-            res = await device.request("tool", timeout=200.0, name=name, args=args)
+            # Claude Code builds a whole project (build + review + fixes): allow hours.
+            res = await device.request("tool", timeout=4 * 3600.0 if name == "pc.claude"
+                                       else 200.0, name=name, args=args)
         except (RuntimeError, OSError, asyncio.TimeoutError) as e:
             return {"ok": False, "error": f"device tool failed ({type(e).__name__})"}
         res = res if isinstance(res, dict) else {"ok": False, "error": "bad reply"}

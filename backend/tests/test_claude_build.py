@@ -1,0 +1,151 @@
+"""pc.claude: requirements -> Claude Code build -> independent review -> fix round.
+A fake `claude` (prints the same stream-json the real CLI does) keeps this free and offline.
+Run: python tests/test_claude_build.py"""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import textwrap
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "desktop"))
+
+from onepiece_desktop import claudecode as cc   # noqa: E402
+
+PASS = 0
+
+
+def check(cond: bool, what: str) -> None:
+    global PASS
+    if not cond:
+        raise SystemExit(f"FAIL {what}")
+    PASS += 1
+    print(f"  PASS {what}")
+
+
+FAKE = textwrap.dedent(r'''
+    import json, sys, os, pathlib
+    args = sys.argv[1:]
+    prompt = sys.stdin.read()
+    log = pathlib.Path(os.environ["FAKE_LOG"])
+    with log.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"args": args, "prompt": prompt, "cwd": os.getcwd()}) + "\n")
+    review = "strict CODE REVIEW" in prompt
+    fixing = "A REVIEWER found" in prompt
+    def out(ev): print(json.dumps(ev), flush=True)
+    sid = "sess-review" if review else "sess-build"
+    out({"type": "system", "subtype": "init", "session_id": sid})
+    if not review:
+        pathlib.Path("SPEC.md").write_text("spec", encoding="utf-8")
+        out({"type": "assistant", "session_id": sid, "message": {"content": [
+            {"type": "tool_use", "name": "Write", "input": {"file_path": os.path.join(os.getcwd(), "app.py")}},
+            {"type": "tool_use", "name": "Bash", "input": {"command": "npm install"}}]}})
+        text = ("Fixed the input check." if fixing else
+                "Built the todo app. Run: python app.py\nNEEDS_INSTALL: winget install Python.Python.3.12 — no Python 3.12")
+    else:
+        text = ("Findings below.\nISSUE: app.py — crashes on empty input — validate it\n"
+                "ISSUE: README.md — run steps missing — add them" if os.environ.get("FAKE_ISSUES") else "Looks good.")
+    out({"type": "result", "subtype": "success", "is_error": False, "result": text,
+         "session_id": sid, "total_cost_usd": 0.25})
+''')
+
+
+def main() -> None:
+    tmp = Path(tempfile.mkdtemp())
+    ws = tmp / "workspace"
+    fake = tmp / "fake_claude.py"
+    fake.write_text(FAKE, encoding="utf-8")
+    log = tmp / "calls.jsonl"
+    import os
+    os.environ["FAKE_LOG"] = str(log)
+    os.environ["FAKE_ISSUES"] = "1"
+
+    def calls():
+        return [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+
+    # --- sensitive commands are blocked; normal work is allowed -------------------------
+    dis = cc.DISALLOWED_TOOLS
+    for cmd in ("npm install -g", "winget", "choco", "msiexec", "pip install", "git push"):
+        check(f"Bash({cmd}:*)" in dis and f"PowerShell({cmd}:*)" in dis, f"sensitive '{cmd}' blocked")
+    check(not any(x.startswith("Bash(npm install:") for x in dis),
+          "project-local `npm install` stays allowed")
+
+    # --- project folders ------------------------------------------------------------------
+    check(cc.project_dir("Todo App!", ws) == ws / "projects" / "todo-app", "a name -> workspace/projects/<slug>")
+    check(isinstance(cc.project_dir("C:\\Windows\\System32", ws), str), "a system folder is refused")
+    check(isinstance(cc.project_dir(str(Path.home()), ws), str), "the home folder itself is refused")
+    check(isinstance(cc.project_dir(str(Path.home() / "AppData" / "x"), ws), str), "AppData is refused")
+
+    # --- attachments: text from PDF / Word / text ---------------------------------------------
+    inbox = ws / "inbox"
+    src = tmp / "req.docx"
+    with zipfile.ZipFile(src, "w") as z:
+        z.writestr("word/document.xml",
+                   '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                   '<w:body><w:p><w:r><w:t>Todo app</w:t></w:r></w:p><w:p><w:r><w:t>Users add tasks</w:t>'
+                   '</w:r></w:p></w:body></w:document>')
+    a = cc.attach(str(src), inbox)
+    check(a["text"] == "Todo app\nUsers add tasks" and Path(a["path"]).parent == inbox,
+          "a Word file is copied to the inbox and its text read")
+    from pypdf import PdfWriter
+    pdf = tmp / "blank.pdf"
+    w = PdfWriter()
+    w.add_blank_page(100, 100)
+    with pdf.open("wb") as f:
+        w.write(f)
+    check(cc.attach(str(pdf), inbox).get("text") == "", "a PDF without text reads as '' (no crash)")
+    (tmp / "r.md").write_text("# Spec\nlogin page", encoding="utf-8")
+    check("login page" in cc.attach(str(tmp / "r.md"), inbox)["text"], "markdown text is read")
+    check("error" in cc.attach(str(tmp / "missing.pdf"), inbox), "a missing file is an error")
+
+    # --- build -> review -> fix ------------------------------------------------------------------
+    notes = []
+    tool = cc.ClaudeCode(ws, progress=notes.append, exe=[sys.executable, str(fake)], vscode="")
+    r = tool.run({"action": "build", "project": "Todo App", "requirements": "A todo app. Users add tasks.",
+                  "files": [a["path"]]})
+    check(r["ok"], "build finished")
+    proj = ws / "projects" / "todo-app"
+    c = calls()
+    check(len(c) == 3, "three Claude runs: build, review, fix")
+    b, rv, fx = c
+    check("acceptEdits" in b["args"] and "--resume" not in b["args"], "build: edits accepted, new session")
+    check("REQUIREMENTS" in b["prompt"] and "SPEC.md" in b["prompt"] and "NEEDS_INSTALL" in b["prompt"],
+          "build prompt: analyse -> SPEC.md, full requirements, the install rule")
+    check((proj / "docs" / "REQUIREMENTS.md").read_text(encoding="utf-8").startswith("A todo app")
+          and (proj / "docs" / a["name"]).exists(), "requirements + attached file saved in the project")
+    dis_arg = rv["args"][rv["args"].index("--disallowedTools") + 1]
+    check("Edit" in dis_arg.split(",") and "Write" in dis_arg.split(","), "review can't edit files")
+    check("--resume" not in rv["args"], "review is a separate, fresh session")
+    check(fx["args"][fx["args"].index("--resume") + 1] == "sess-build" and "crashes on empty input" in fx["prompt"],
+          "fix resumes the build session with the review's issues")
+    check(all(Path(x["cwd"]) == proj for x in c), "every run works inside the project folder")
+    check("NEEDS_INSTALL" in r["text"] and "winget install Python.Python.3.12" in r["text"],
+          "sensitive install reported for the user's approval")
+    check("2 issue(s)" in r["text"] and "Fixed the input check" in r["text"] and "$0.75" in r["text"],
+          "report: review result, fixes, cost")
+    check(any(n.startswith("Claude: writing app.py") for n in notes)
+          and any("npm install" in n for n in notes), "live progress lines for the app")
+
+    # --- change resumes; review of a missing project is refused ------------------------------------
+    os.environ["FAKE_ISSUES"] = ""
+    log.write_text("", encoding="utf-8")
+    r = tool.run({"action": "change", "project": "todo app", "instructions": "add dark mode"})
+    c = calls()
+    check(r["ok"] and len(c) == 2 and c[0]["args"][c[0]["args"].index("--resume") + 1] == "sess-build"
+          and "add dark mode" in c[0]["prompt"], "change continues the same Claude session")
+    check("no blocking issues" in r["text"], "clean review -> no fix round")
+    r = tool.run({"action": "review", "project": "never-built"})
+    check(not r["ok"] and "build it first" in r["error"], "review of a missing project is refused")
+    r = tool.run({"action": "build", "project": "x", "files": [str(tmp / "r.md")]})
+    check(not r["ok"] and "attached" in r["error"], "only files attached to Zoro (its inbox) are used")
+    check(not cc.ClaudeCode(ws, exe="").run({"action": "build", "project": "x"})["ok"],
+          "no Claude Code installed -> a clear error")
+
+    print(f"\nCLAUDE BUILD PASS  ({PASS} checks)")
+
+
+if __name__ == "__main__":
+    main()

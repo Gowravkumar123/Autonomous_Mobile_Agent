@@ -3,7 +3,7 @@
 // the engine's local port + one-time secret, and owns the tray / notifications.
 'use strict';
 const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, globalShortcut,
-        nativeImage, shell, protocol, session, net } = require('electron');
+        nativeImage, shell, protocol, session, net, dialog } = require('electron');
 const { spawn } = require('child_process');
 const crypto = require('crypto');
 const path = require('path');
@@ -256,6 +256,15 @@ ipcMain.on('attention', (_e, { title, body }) => {
   if (tray) tray.setToolTip(`Zoro — ${title}`);
 });
 ipcMain.on('show', showWindow);
+// Requirement documents for Zoro (it reads them; Claude Code builds from them).
+ipcMain.handle('pick-files', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Attach files for Zoro', properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Documents', extensions: ['pdf', 'docx', 'txt', 'md', 'markdown', 'csv', 'json', 'yaml', 'yml', 'html'] },
+              { name: 'All files', extensions: ['*'] }],
+  });
+  return r.canceled ? [] : r.filePaths.slice(0, 10);
+});
 ipcMain.handle('voice-prefs', () => voicePrefs());
 ipcMain.handle('voice-set-wake', (_e, on) => setVoicePrefs({ wake: !!on }));
 ipcMain.handle('voice-model', async () => {

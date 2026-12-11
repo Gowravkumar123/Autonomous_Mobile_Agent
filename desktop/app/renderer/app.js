@@ -424,9 +424,42 @@
   }
 
   // ------------------------------------------------------------------ UI actions
+  // Attached files (requirement documents): picked with the clip button or dropped.
+  let attached = [];
+  function renderAttached() {
+    const box = $('attachments');
+    box.textContent = '';
+    box.classList.toggle('hidden', !attached.length);
+    attached.forEach((f, i) => {
+      const chip = el('span', 'attach-chip', f.split(/[\\/]/).pop());
+      const x = el('button', 'ghost', '×');
+      x.type = 'button'; x.title = 'Remove';
+      x.addEventListener('click', () => { attached.splice(i, 1); renderAttached(); });
+      chip.appendChild(x);
+      box.appendChild(chip);
+    });
+  }
+  function addFiles(paths) {
+    paths.filter(Boolean).forEach((p) => { if (!attached.includes(p) && attached.length < 10) attached.push(p); });
+    renderAttached();
+  }
+  $('attachBtn').addEventListener('click', async () => addFiles(await window.zoro.pickFiles()));
+  // A file dropped on the window must not replace the app page with it.
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    addFiles([...(e.dataTransfer?.files || [])].map((f) => window.zoro.pathForFile(f)));
+  });
+
   $('composer').addEventListener('submit', (e) => {
     e.preventDefault();
     const p = $('prompt').value.trim();
+    if (attached.length && !running()) {
+      $('prompt').value = '';
+      send({ type: 'start_task', prompt: p, files: attached });
+      attached = []; renderAttached();
+      return;
+    }
     if (!p) return;
     $('prompt').value = '';
     if (running()) {

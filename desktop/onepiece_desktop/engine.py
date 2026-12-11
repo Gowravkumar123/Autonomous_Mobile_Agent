@@ -115,16 +115,24 @@ class LocalTools:
     """Tools that run on this PC: the Canva connector (its sign-in stays here) and pc.run
     (approved PowerShell/Python, run in the Zoro workspace)."""
 
-    def __init__(self, canva, workspace: Path | None = None, desktop=None, camera=None):
+    def __init__(self, canva, workspace: Path | None = None, desktop=None, camera=None,
+                 progress=None):
         self.canva = canva
         self.workspace = workspace or (HOME / "workspace")
         self.desktop = desktop            # () -> WindowsDesktop (Zoro's browser lives there)
         self.camera = camera              # async (args) -> result: the app's webcam capture
+        self.progress = progress          # async (text) -> None: a line in the app's timeline
+        self._claude = None               # ClaudeCode while pc.claude runs (Stop cancels it)
+
+    def cancel(self) -> None:
+        if self._claude is not None:
+            self._claude.cancel()
 
     async def list(self) -> list[dict]:
         from .pccontrol import MEDIA_SPEC, VOLUME_SPEC
         from .pcrun import SPEC
-        specs = [SPEC, VOLUME_SPEC, MEDIA_SPEC, TABS_SPEC] + ([CAMERA_SPEC] if self.camera else [])
+        from .claudecode import SPEC as CLAUDE_SPEC
+        specs = [SPEC, CLAUDE_SPEC, VOLUME_SPEC, MEDIA_SPEC, TABS_SPEC] + ([CAMERA_SPEC] if self.camera else [])
         try:
             specs += await self.canva.tools()
         except Exception as e:                       # noqa: BLE001 — never break the link
@@ -152,6 +160,21 @@ class LocalTools:
             n = await d.run(d.web.close_tabs)
             d.web_active = False
             return {"ok": True, "text": f"Closed {n} tab(s) in Zoro's browser."}
+        if name == "pc.claude":
+            from .claudecode import ClaudeCode
+            if self._claude is not None:
+                return {"ok": False, "error": "Claude Code is already working on a project here "
+                                              "— wait for it to finish (or Stop it)"}
+            loop = asyncio.get_running_loop()
+
+            def progress(text: str) -> None:
+                if self.progress is not None:
+                    asyncio.run_coroutine_threadsafe(self.progress(text), loop)
+            self._claude = cc = ClaudeCode(self.workspace, progress=progress)
+            try:
+                return await loop.run_in_executor(None, cc.run, dict(args))
+            finally:
+                self._claude = None
         if name == "pc.run":
             from . import pcrun
             return await asyncio.get_running_loop().run_in_executor(
@@ -222,7 +245,8 @@ class Engine:
         self.canva = CanvaConnector(self.home)
         self.local_tools = LocalTools(self.canva, self.home / "workspace",
                                       desktop=lambda: self.desktop,
-                                      camera=self.camera_capture)
+                                      camera=self.camera_capture,
+                                      progress=self._tool_progress)
         self._camera_pending: dict[str, asyncio.Future] = {}
         self.camera_dir = Path.home() / "Pictures" / "Zoro"      # where captures are saved
         self.voice = None                  # VoiceRelay while a voice conversation streams
@@ -621,7 +645,11 @@ class Engine:
             await self.logout()
             await self.emit(self.hello())
         elif t == "start_task":
-            await self.converse(str(m.get("prompt", "")).strip())
+            files = [str(f) for f in (m.get("files") or []) if f][:10]
+            if files:
+                await self.start_with_files(str(m.get("prompt", "")).strip(), files)
+            else:
+                await self.converse(str(m.get("prompt", "")).strip())
         elif t == "stop":
             await self.stop_task()
         elif t == "permission":
@@ -733,7 +761,41 @@ class Engine:
             raise RuntimeError(f"server said {r.status_code}: {r.text[:200]}")
         return r.json()
 
-    async def start_task(self, prompt: str) -> None:
+    async def _tool_progress(self, text: str) -> None:
+        if self.task_id:
+            await self.emit({"type": "step", "task_id": self.task_id, "kind": "note",
+                             "text": text[:300]})
+
+    async def start_with_files(self, prompt: str, files: list[str]) -> None:
+        """Attached requirement documents (PDF, Word, text): copy them into Zoro's inbox, put
+        their text in the task, and start it directly (the conversation turn API takes
+        short text only)."""
+        from .claudecode import attach
+        loop = asyncio.get_running_loop()
+        inbox = self.home / "workspace" / "inbox"
+        parts, names, budget = [], [], 20000
+        for f in files:
+            a = await loop.run_in_executor(None, attach, f, inbox)
+            if a.get("error"):
+                await self.emit({"type": "error", "message": a["error"]})
+                continue
+            names.append(a["name"])
+            text = (a.get("text") or "").strip()
+            body = text[:min(12000, budget)]
+            budget -= len(body)
+            cut = " (cut here — the full file is attached)" if len(body) < len(text) else ""
+            parts.append(f"ATTACHED FILE {a['name']} — saved at {a['path']}\n" +
+                         (f"CONTENT:\n{body}{cut}" if body else
+                          "(its text couldn't be read here; pass the file on to pc.claude)"))
+        if not parts:
+            return
+        ask = prompt or "Analyse the attached requirements and build the project."
+        full = (f"{ask}\n\nThe user attached {len(parts)} file(s). For building or reviewing "
+                "software, pass the saved paths to pc.claude in `files`.\n\n" +
+                "\n\n".join(parts))
+        await self.start_task(full, shown=f"{ask}  📎 {', '.join(names)}")
+
+    async def start_task(self, prompt: str, shown: str = "") -> None:
         if not prompt:
             return
         if not self.paired:
@@ -756,7 +818,7 @@ class Engine:
         r = await self._api("POST", "/v1/tasks", {"prompt": prompt, "executor": "desktop"})
         self.task_id, self.task_state = r["task_id"], r.get("state", "CREATED")
         await self.emit({"type": "task", "task_id": self.task_id, "state": self.task_state,
-                         "prompt": prompt})
+                         "prompt": shown or prompt})
         if reason:
             await self.emit({"type": "step", "task_id": self.task_id, "kind": "note",
                              "text": f"Kill switch was on ({reason}); released because you "
@@ -768,6 +830,7 @@ class Engine:
             await self.voice.control({"type": "follow", "task_id": self.task_id})
 
     async def stop_task(self) -> None:
+        self.local_tools.cancel()               # a running Claude Code build stops too
         for fut in list(self._perm_pending.values()):
             if not fut.done():
                 fut.set_result("deny")
