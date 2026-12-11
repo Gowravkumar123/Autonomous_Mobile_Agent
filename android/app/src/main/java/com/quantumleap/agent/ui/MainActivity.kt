@@ -658,18 +658,26 @@ class MainActivity : AppCompatActivity() {
                 "and sign-ins and hands them to you." else "Off — turn on \"OnePiece Controller\" in Accessibility.", 13f, muted),
             button("Accessibility settings") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         val prefs = getSharedPreferences("agent", MODE_PRIVATE)
-        val key = field("Picovoice AccessKey").apply { setText(prefs.getString("pv_key", "")) }
-        val wakeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        wakeRow.addView(button("Turn on", "primary") {
-            if (!hasMic()) { askMic(); return@button }
-            prefs.edit().putString("pv_key", key.text.toString().trim()).apply()
-            AgentForegroundService.wakeOn(this); toast("Wake word starting…")
-        })
-        wakeRow.addView(button("Turn off") { AgentForegroundService.wakeOff(this); toast("Wake word off") },
-                        LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
-        section("Wake word",
-            text("Say \"Jarvis\" (or \"Hey Zoro\" if bundled) to start talking hands-free. Needs a free " +
-                "Picovoice AccessKey from console.picovoice.ai.", 13f, muted), key, wakeRow)
+        val wakeOn = prefs.getBoolean("wake_on", false)
+        val wakeState = text(when {
+            wakeOn -> "On — say \"Hey Zoro\" any time."
+            com.quantumleap.agent.service.HeyZoro.modelReady(this) -> "Off."
+            else -> "Off. Turning it on downloads a 41 MB speech model once (Wi-Fi recommended)."
+        }, 13f, if (wakeOn) accent else muted)
+        val wakeBtn = button(if (wakeOn) "Turn off" else "Turn on", if (wakeOn) "ghost" else "primary") {
+            if (prefs.getBoolean("wake_on", false)) {
+                AgentForegroundService.wakeOff(this); toast("\"Hey Zoro\" off")
+            } else {
+                if (!hasMic()) { askMic(); return@button }
+                prefs.edit().remove("pv_key").apply()          // the free offline "Hey Zoro"
+                AgentForegroundService.wakeOn(this); toast("\"Hey Zoro\" starting…")
+            }
+            ui.postDelayed({ fillSettings() }, 300)
+        }
+        section("Hey Zoro",
+            text("Say \"Hey Zoro\" to start talking hands-free, like on the desktop. It works " +
+                "offline: the phone listens only for those words, and nothing is sent until you " +
+                "say them. Uses some battery while on.", 13f, muted), wakeState, wakeBtn)
         section("Emergency stop",
             text("Stops everything Zoro is doing on your devices.", 13f, muted),
             button("Stop everything", "danger") { stopAll(); show("chat") })

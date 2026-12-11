@@ -11,6 +11,8 @@ android {
         applicationId = "com.quantumleap.agent"
         minSdk = 26          // AccessibilityService gesture dispatch needs API 24+; 26 for safety
         targetSdk = 34
+        // Phones are ARM: skip the x86/MIPS copies of the speech engine (~20 MB smaller).
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         versionCode = 1
         versionName = "0.1.0"
 
@@ -56,6 +58,9 @@ dependencies {
 
     // On-device wake word ("Hey Zoro" / built-in "Jarvis") — needs a free Picovoice key.
     implementation("ai.picovoice:porcupine-android:3.0.1")
+    // "Hey Zoro" - free offline wake word (same Vosk model as the desktop app).
+    implementation("com.alphacephei:vosk-android:0.3.47@aar")
+    implementation("net.java.dev.jna:jna:5.13.0@aar")
 
     // JSON parsing/serialization uses org.json, which ships with the Android SDK.
 }

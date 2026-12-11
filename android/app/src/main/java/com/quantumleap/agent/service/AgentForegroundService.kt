@@ -76,13 +76,19 @@ class AgentForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         tts = TextToSpeech(this) { st -> ttsReady = (st == TextToSpeech.SUCCESS) }
+        wakeWanted = getSharedPreferences("agent", Context.MODE_PRIVATE).getBoolean("wake_on", false)
     }
+
+    private fun savePrefWake(on: Boolean) =
+        getSharedPreferences("agent", Context.MODE_PRIVATE).edit().putBoolean("wake_on", on).apply()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundSafely()
+        // Remembered across restarts (HyperOS kills and restarts the app).
+        if (intent?.action == null && wakeWanted && conversation == null && !wakeActive()) startWake()
         when (intent?.action) {
-            ACTION_WAKE_ON -> { wakeWanted = true; startWake(spoken = true) }
-            ACTION_WAKE_OFF -> { wakeWanted = false; stopWake() }
+            ACTION_WAKE_ON -> { wakeWanted = true; savePrefWake(true); startWake(spoken = true) }
+            ACTION_WAKE_OFF -> { wakeWanted = false; savePrefWake(false); stopWake() }
             ACTION_LISTEN -> { pauseWake(); speakThen("Listening") { listenCommand(0) } }
             ACTION_STOP -> stopTasks()
             ACTION_CONVERSE -> if (conversation == null) startConversation() else endConversation()
@@ -114,7 +120,7 @@ class AgentForegroundService : Service() {
 
     override fun onDestroy() {
         conversation?.stop(); conversation = null
-        stopWake(); destroyRecognizer(); releasePlayer(); tts?.shutdown(); super.onDestroy()
+        stopWake(); heyZoro?.close(); destroyRecognizer(); releasePlayer(); tts?.shutdown(); super.onDestroy()
     }
 
     // ---------------- full-duplex conversation ---------------- //
@@ -143,7 +149,7 @@ class AgentForegroundService : Service() {
                         conversation = null
                         resumeWake()
                     }
-                    updateNotification(listening = porcupine != null)
+                    updateNotification(listening = wakeActive())
                 }
             }
             override fun onTranscript(text: String, final: Boolean) {
@@ -177,10 +183,43 @@ class AgentForegroundService : Service() {
     private fun accessKey(): String =
         getSharedPreferences("agent", Context.MODE_PRIVATE).getString("pv_key", "") ?: ""
 
+    // "Hey Zoro" - free and offline, like the desktop (no key needed).
+    private var heyZoro: HeyZoro? = null
+
+    private fun wakeActive() = porcupine != null || heyZoro?.running == true
+
+    private fun startHeyZoro(spoken: Boolean) {
+        if (heyZoro?.running == true) return
+        Thread {
+            try {
+                val hz = heyZoro ?: HeyZoro(this,
+                    onWake = { main.post { onWakeDetected() } },
+                    onState = { s -> main.post {
+                        if (s.startsWith("Downloading")) { status = s; updateNotification(false) }
+                    } }).also { heyZoro = it }
+                if (!wakeWanted || conversation != null) return@Thread
+                hz.start()
+                main.post {
+                    if (status.startsWith("Downloading")) status = ""
+                    updateNotification(listening = true)
+                    if (spoken) speak("Say hey Zoro.")
+                }
+                Log.i(TAG, "wake word on (Hey Zoro, offline)")
+            } catch (e: Throwable) {
+                Log.w(TAG, "Hey Zoro failed: ${e.message}")
+                main.post {
+                    status = "Wake word: ${e.message}"
+                    updateNotification(false)
+                    if (spoken) speak("The wake word could not start; use the Talk button.")
+                }
+            }
+        }.start()
+    }
+
     private fun startWake(spoken: Boolean = false) {
         if (!wakeWanted) return
         val key = accessKey()
-        if (key.isBlank()) { if (spoken) speak("Add your Picovoice key first."); return }
+        if (key.isBlank()) { startHeyZoro(spoken); return }
         if (porcupine != null) return
         try {
             val builder = PorcupineManager.Builder().setAccessKey(key).setSensitivity(0.6f)
@@ -204,6 +243,7 @@ class AgentForegroundService : Service() {
     private fun pauseWake() {
         try { porcupine?.stop(); porcupine?.delete() } catch (_: Exception) {}
         porcupine = null
+        heyZoro?.stop()
     }
 
     private fun stopWake() { pauseWake(); updateNotification(listening = false) }
@@ -382,7 +422,7 @@ class AgentForegroundService : Service() {
             .setContentText(when {
                 status.isNotBlank() -> status
                 conversation != null -> "Conversation on - just talk"
-                listening -> "Wake word on - say the word, or tap Talk"
+                listening -> "Say \"Hey Zoro\", or tap Talk"
                 else -> "Tap Talk for a conversation, or Speak for one command"
             })
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
@@ -400,9 +440,9 @@ class AgentForegroundService : Service() {
     private fun startForegroundSafely() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-                startForeground(NOTIF_ID, buildNotification(porcupine != null),
+                startForeground(NOTIF_ID, buildNotification(wakeActive()),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-            else startForeground(NOTIF_ID, buildNotification(porcupine != null))
+            else startForeground(NOTIF_ID, buildNotification(wakeActive()))
         } catch (e: Exception) { Log.w(TAG, "startForeground failed", e) }
     }
 
