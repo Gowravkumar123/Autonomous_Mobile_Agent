@@ -57,7 +57,9 @@ FAKE = textwrap.dedent(r'''
                 "fail": "R1: fail\nISSUE: app.py — crashes on empty input — validate it\n"
                         "ISSUE: README.md — run steps missing — add them\nVERDICT: FAIL"}[kind]
     out({"type": "result", "subtype": "success", "is_error": False, "result": text,
-         "session_id": sid, "total_cost_usd": 0.25})
+         "session_id": sid, "total_cost_usd": 0.25 * (1 if review else 1 + sum(
+             "strict CODE REVIEW" not in json.loads(x)["prompt"]
+             for x in log.read_text(encoding="utf-8").splitlines()[:-1]))})   # cumulative, like the CLI
 ''')
 
 
@@ -162,6 +164,9 @@ def main() -> None:
           "never passes -> stops after 3 fixes and says what is still wrong")
     text, n = change("silent")
     check(text.startswith("NOT VERIFIED") and n == 2, "no verdict is not a pass")
+    check(cc._issues("ISSUE: (none that must be fixed)\nISSUE: None\nVERDICT: PASS") == []
+          and cc._issues("ISSUE: none of the buttons work — x — y") != [],
+          "'ISSUE: none' isn't a problem; a real one starting with 'none' is")
     text, n = change("bad,pass")
     check(text.startswith("VERIFIED") and n == 4, "PASS with an open problem is fixed and re-checked")
     for cmd in ("gh repo", "vercel", "npx vercel"):

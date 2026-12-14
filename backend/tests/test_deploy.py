@@ -135,6 +135,8 @@ def world(**kw):
         if a[0] == "link":
             (cwd / ".vercel").mkdir()
             (cwd / ".vercel" / "project.json").write_text("{}")
+            with (cwd / ".gitignore").open("a") as f:
+                f.write(".env*\n")                          # as the real CLI does
         if a[:2] == ["env", "ls"]:
             return 0, json.dumps({"envs": [{"key": k} for k in w["env"]]})
         if a[:2] == ["env", "add"]:
@@ -177,6 +179,8 @@ def flow() -> None:
           "secrets, data and the user's documents are kept out")
     check("server/uploads/" in (w["d"] / ".vercelignore").read_text().splitlines(),
           "the project's own ignore rules also apply to the Vercel upload")
+    lines = (w["d"] / ".gitignore").read_text().split()
+    check(lines[-1] == "!.env.example", ".env.example stays in the repo after `vercel link`")
     n = len(w["claude"])
     w["deploys"], w["live"] = ["ok"], ["VERDICT: PASS"]
     r = deploy(w, "recruitment portal")

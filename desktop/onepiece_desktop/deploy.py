@@ -209,6 +209,11 @@ class Deployer:
                 rules = rules + [x.strip() for x in own.splitlines()
                                  if x.strip() and not x.startswith("#") and x.strip() not in rules]
             add = [r for r in rules if r not in have]
+            # `vercel link` adds ".env*" at the end, which hides .env.example again.
+            lines = [x.strip() for x in text.splitlines()]
+            if ".env*" in lines and "!.env.example" in lines[:lines.index(".env*")] \
+                    and "!.env.example" not in lines[lines.index(".env*"):]:
+                add.append("!.env.example")
             if add:
                 f.write_text((text.rstrip() + "\n\n" if text.strip() else "") +
                              "# kept out by Zoro: secrets, data, the original documents\n" +
@@ -435,7 +440,8 @@ YOUR JOB: test the LIVE site at {url} like a first-time visitor, against docs/ a
 Do NOT edit any file. Use HTTP requests (and a browser if available): the pages load with
 their styles and scripts, the API answers, sign-in and the main flows work, errors are handled.
 It is a real public site: create as little test data as possible and remove what you create,
-no load tests, and only test this address.
+no load tests, and only test this address. NEVER complete a first-run / "create the first
+administrator" form: that account belongs to the user — seeing the form work is enough.
 End with one line per problem that MUST be fixed:
 ISSUE: <page or file> — <problem> — <fix>
 and as the very last line `VERDICT: PASS` (you used it and it works) or `VERDICT: FAIL`.

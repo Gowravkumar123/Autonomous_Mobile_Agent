@@ -259,9 +259,14 @@ class ClaudeCode:
                     "session": session}
         self._needs |= {m.strip() for m in re.findall(
             r"NEEDS_INSTALL:\s*(.+)", str(final.get("result") or ""))}
+        # A resumed session reports its cost since it was first started (live: $77 shown for
+        # a $29 deploy): count only what this run added.
+        costs_f, sid = cwd / ".zoro" / "costs.json", final.get("session_id") or session
+        costs, total = _load(costs_f), float(final.get("total_cost_usd") or 0.0)
+        cost = max(0.0, total - float(costs.get(resume, 0.0))) if resume else total
+        _save(costs_f, {**costs, sid: total})
         return {"ok": not final.get("is_error"), "text": str(final.get("result") or ""),
-                "session": final.get("session_id") or session,
-                "cost": float(final.get("total_cost_usd") or 0.0),
+                "session": sid, "cost": cost,
                 "minutes": round((time.monotonic() - t0) / 60, 1),
                 "error": "" if not final.get("is_error") else str(final.get("result") or
                                                                   final.get("subtype"))[:500]}
@@ -495,13 +500,19 @@ def _review_prompt(focus: str, previous: list[str] | None = None,
             "End with one line per requirement: `R<n>: pass|fail — <what you saw>`, then "
             "exactly one line per problem that MUST be fixed:\n"
             "ISSUE: <file> — <problem> — <fix>\n"
-            "(minor style points don't get ISSUE lines), and as the very last line:\n"
+            "(minor style points don't get ISSUE lines; no problems = no ISSUE line), and as the very last line:\n"
             "VERDICT: PASS   (only if you ran it and every requirement works)\n"
             "VERDICT: FAIL   (anything else, including when you couldn't run it)\n")
 
 
+# "ISSUE: (none that must be fixed)" is not a problem (live: it cost an extra fix + check).
+_NO_ISSUE = re.compile(r"^\W*(?:none|n/?a|nothing|no (?:issues?|problems?))"
+                       r"(?:\s+(?:that\s+)?(?:must be fixed|to fix|found|remaining|left))?\W*$", re.I)
+
+
 def _issues(text: str) -> list[str]:
-    return [m.strip() for m in re.findall(r"^\s*[-*]?\s*\**ISSUE:\**\s*(.+)$", text or "", re.M)][:25]
+    found = re.findall(r"^\s*[-*]?\s*\**ISSUE:\**\s*(.+)$", text or "", re.M)
+    return [m.strip() for m in found if not _NO_ISSUE.match(m)][:25]
 
 
 def _verdict(text: str) -> str:
