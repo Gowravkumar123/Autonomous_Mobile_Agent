@@ -96,6 +96,7 @@ def world(**kw):
     (d / ".zoro").mkdir(parents=True)
     (d / ".zoro" / "claude.json").write_text('{"build_session": "s"}')
     (d / "app.js").write_text("hello")
+    (d / ".gitignore").write_text("# mine\nserver/uploads/\n")
     w = {"ws": ws, "d": d, "calls": [], "claude": [], "fixes": [], "quality": True, "vercel_in": True,
          "repos": set(), "projects": ["other"], "env": [], "origin": "", "deploys": ["ok"],
          "live": ["VERDICT: PASS"], "http": 200, "plan": {"generate": ["JWT_SECRET"], "user": {}}, **kw}
@@ -174,6 +175,8 @@ def flow() -> None:
     ig = (w["d"] / ".gitignore").read_text()
     check(all(x in ig.splitlines() for x in (".env", ".env.*", ".zoro/", "docs/*.docx", "node_modules/")),
           "secrets, data and the user's documents are kept out")
+    check("server/uploads/" in (w["d"] / ".vercelignore").read_text().splitlines(),
+          "the project's own ignore rules also apply to the Vercel upload")
     n = len(w["claude"])
     w["deploys"], w["live"] = ["ok"], ["VERDICT: PASS"]
     r = deploy(w, "recruitment portal")

@@ -202,6 +202,12 @@ class Deployer:
             f = d / name
             text = f.read_text(encoding="utf-8", errors="replace") if f.exists() else ""
             have = {x.strip() for x in text.splitlines()}
+            if name == ".vercelignore":
+                # Vercel stops reading .gitignore once this file exists: repeat the project's
+                # own rules here (its uploads and data folders would be uploaded otherwise).
+                own = (d / ".gitignore").read_text(encoding="utf-8", errors="replace")
+                rules = rules + [x.strip() for x in own.splitlines()
+                                 if x.strip() and not x.startswith("#") and x.strip() not in rules]
             add = [r for r in rules if r not in have]
             if add:
                 f.write_text((text.rstrip() + "\n\n" if text.strip() else "") +
@@ -418,8 +424,8 @@ push — that happens after you, automatically.
 - Write .zoro/deploy.json, exactly this shape:
   {"generate": ["JWT_SECRET"], "user": {"DATABASE_URL": "Postgres connection string, e.g. from Neon"}}
   "generate": random secrets a script can make up. "user": values only the user can provide,
-  each with what it is and where to get it. Use [] and {} if there are none. Names only,
-  never real values.
+  each with what it is and where to get it; ONLY ones the site can't work without (document
+  optional ones in README.md). Use [] and {} if there are none. Names only, never real values.
 - Keep every existing feature working, update README.md, run the tests and the build.
 End with a short summary of what you changed.
 """
