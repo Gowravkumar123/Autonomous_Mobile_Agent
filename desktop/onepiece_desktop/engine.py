@@ -123,7 +123,7 @@ class LocalTools:
         self.camera = camera              # async (args) -> result: the app's webcam capture
         self.progress = progress          # async (text) -> None: a line in the app's timeline
         self.fetch = fetch                # (upload id, folder) -> Path: a file sent from the phone
-        self._claude = None               # ClaudeCode while pc.claude runs (Stop cancels it)
+        self._claude = None               # ClaudeCode while pc.claude / pc.deploy runs (Stop cancels it)
 
     def cancel(self) -> None:
         if self._claude is not None:
@@ -133,7 +133,8 @@ class LocalTools:
         from .pccontrol import MEDIA_SPEC, VOLUME_SPEC
         from .pcrun import SPEC
         from .claudecode import SPEC as CLAUDE_SPEC
-        specs = [SPEC, CLAUDE_SPEC, VOLUME_SPEC, MEDIA_SPEC, TABS_SPEC] + ([CAMERA_SPEC] if self.camera else [])
+        from .deploy import SPEC as DEPLOY_SPEC
+        specs = [SPEC, CLAUDE_SPEC, DEPLOY_SPEC, VOLUME_SPEC, MEDIA_SPEC, TABS_SPEC] + ([CAMERA_SPEC] if self.camera else [])
         try:
             specs += await self.canva.tools()
         except Exception as e:                       # noqa: BLE001 — never break the link
@@ -161,8 +162,9 @@ class LocalTools:
             n = await d.run(d.web.close_tabs)
             d.web_active = False
             return {"ok": True, "text": f"Closed {n} tab(s) in Zoro's browser."}
-        if name == "pc.claude":
+        if name in ("pc.claude", "pc.deploy"):
             from .claudecode import ClaudeCode
+            from .deploy import Deployer
             if self._claude is not None:
                 return {"ok": False, "error": "Claude Code is already working on a project here "
                                               "— wait for it to finish (or Stop it)"}
@@ -173,7 +175,9 @@ class LocalTools:
                     asyncio.run_coroutine_threadsafe(self.progress(text), loop)
             self._claude = cc = ClaudeCode(self.workspace, progress=progress, fetch=self.fetch)
             try:
-                return await loop.run_in_executor(None, cc.run, dict(args))
+                job = cc.run if name == "pc.claude" else \
+                    Deployer(self.workspace, progress=progress, cc=cc).run
+                return await loop.run_in_executor(None, job, dict(args))
             finally:
                 self._claude = None
         if name == "pc.run":

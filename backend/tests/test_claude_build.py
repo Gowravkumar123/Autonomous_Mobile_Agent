@@ -1,4 +1,4 @@
-"""pc.claude: requirements -> Claude Code build -> independent review -> fix round.
+"""pc.claude: requirements -> Claude Code build -> independent check -> fix -> check again.
 A fake `claude` (prints the same stream-json the real CLI does) keeps this free and offline.
 Run: python tests/test_claude_build.py"""
 from __future__ import annotations
@@ -46,8 +46,16 @@ FAKE = textwrap.dedent(r'''
         text = ("Fixed the input check." if fixing else
                 "Built the todo app. Run: python app.py\nNEEDS_INSTALL: winget install Python.Python.3.12 — no Python 3.12")
     else:
-        text = ("Findings below.\nISSUE: app.py — crashes on empty input — validate it\n"
-                "ISSUE: README.md — run steps missing — add them" if os.environ.get("FAKE_ISSUES") else "Looks good.")
+        # FAKE_REVIEWS: one entry per check — "pass", "fail" (2 issues), "silent" (no verdict),
+        # "bad" (claims PASS but lists a problem). The last one repeats.
+        plan = os.environ["FAKE_REVIEWS"].split(",")
+        n = sum("strict CODE REVIEW" in json.loads(x)["prompt"]
+                for x in log.read_text(encoding="utf-8").splitlines())
+        kind = plan[min(n, len(plan)) - 1]
+        text = {"pass": "R1: pass\nVERDICT: PASS", "silent": "Looks good.",
+                "bad": "ISSUE: a.py — broken — fix\nVERDICT: PASS",
+                "fail": "R1: fail\nISSUE: app.py — crashes on empty input — validate it\n"
+                        "ISSUE: README.md — run steps missing — add them\nVERDICT: FAIL"}[kind]
     out({"type": "result", "subtype": "success", "is_error": False, "result": text,
          "session_id": sid, "total_cost_usd": 0.25})
 ''')
@@ -61,7 +69,7 @@ def main() -> None:
     log = tmp / "calls.jsonl"
     import os
     os.environ["FAKE_LOG"] = str(log)
-    os.environ["FAKE_ISSUES"] = "1"
+    os.environ["FAKE_REVIEWS"] = "fail,pass"
 
     def calls():
         return [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
@@ -109,8 +117,8 @@ def main() -> None:
     check(r["ok"], "build finished")
     proj = ws / "projects" / "todo-app"
     c = calls()
-    check(len(c) == 3, "three Claude runs: build, review, fix")
-    b, rv, fx = c
+    check(len(c) == 4, "four Claude runs: build, check, fix, check again")
+    b, rv, fx, rv2 = c
     check("acceptEdits" in b["args"] and "--resume" not in b["args"], "build: edits accepted, new session")
     check("REQUIREMENTS" in b["prompt"] and "SPEC.md" in b["prompt"] and "NEEDS_INSTALL" in b["prompt"],
           "build prompt: analyse -> SPEC.md, full requirements, the install rule")
@@ -118,27 +126,47 @@ def main() -> None:
           and (proj / "docs" / a["name"]).exists(), "requirements + attached file saved in the project")
     dis_arg = rv["args"][rv["args"].index("--disallowedTools") + 1]
     check("Edit" in dis_arg.split(",") and "Write" in dis_arg.split(","), "review can't edit files")
-    check("--resume" not in rv["args"], "review is a separate, fresh session")
+    check("--resume" not in rv["args"] and "--resume" not in rv2["args"],
+          "each check is a separate, fresh session")
+    check("crashes on empty input" in rv2["prompt"], "the second check re-tests what was wrong")
     check(fx["args"][fx["args"].index("--resume") + 1] == "sess-build" and "crashes on empty input" in fx["prompt"],
           "fix resumes the build session with the review's issues")
     check(all(Path(x["cwd"]) == proj for x in c), "every run works inside the project folder")
     check("NEEDS_INSTALL" in r["text"] and "winget install Python.Python.3.12" in r["text"],
           "sensitive install reported for the user's approval")
-    check("2 issue(s)" in r["text"] and "Fixed the input check" in r["text"] and "$0.75" in r["text"],
-          "report: review result, fixes, cost")
+    check(r["text"].startswith("VERIFIED") and "Fixed the input check" in r["text"]
+          and "$1.00" in r["text"] and "Nothing was published" in r["text"],
+          "report: verdict first, fixes, cost, nothing published")
     check(notes and notes[0] == f"Claude Code works in {proj}",
           "the chat says WHERE Claude is working, before it starts")
     check(any(n.startswith("Claude: writing app.py") for n in notes)
           and any("npm install" in n for n in notes), "live progress lines for the app")
 
     # --- change resumes; review of a missing project is refused ------------------------------------
-    os.environ["FAKE_ISSUES"] = ""
+    os.environ["FAKE_REVIEWS"] = "pass"
     log.write_text("", encoding="utf-8")
     r = tool.run({"action": "change", "project": "todo app", "instructions": "add dark mode"})
     c = calls()
     check(r["ok"] and len(c) == 2 and c[0]["args"][c[0]["args"].index("--resume") + 1] == "sess-build"
           and "add dark mode" in c[0]["prompt"], "change continues the same Claude session")
-    check("no blocking issues" in r["text"], "clean review -> no fix round")
+    check("add dark mode" in c[1]["prompt"], "the checker knows about the later change")
+
+    # --- "verified" is only ever an explicit PASS without problems -------------------------
+    def change(reviews):
+        os.environ["FAKE_REVIEWS"] = reviews
+        log.write_text("", encoding="utf-8")
+        out = tool.run({"action": "change", "project": "todo app", "instructions": "x"})
+        return out["text"], len(calls())
+    text, n = change("fail")
+    check(text.startswith("NOT VERIFIED") and "STILL WRONG" in text and n == 2 + 2 * cc.MAX_FIX_ROUNDS,
+          "never passes -> stops after 3 fixes and says what is still wrong")
+    text, n = change("silent")
+    check(text.startswith("NOT VERIFIED") and n == 2, "no verdict is not a pass")
+    text, n = change("bad,pass")
+    check(text.startswith("VERIFIED") and n == 4, "PASS with an open problem is fixed and re-checked")
+    for cmd in ("gh repo", "vercel", "npx vercel"):
+        check(f"Bash({cmd}:*)" in dis, f"building can't publish: '{cmd}' blocked")
+    os.environ["FAKE_REVIEWS"] = "pass"
     r = tool.run({"action": "review", "project": "never-built"})
     check(not r["ok"] and "build it first" in r["error"], "review of a missing project is refused")
     r = tool.run({"action": "build", "project": "x", "files": [str(tmp / "r.md")]})

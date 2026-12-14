@@ -1,8 +1,12 @@
 """
 pc.claude — Zoro hands a software job to Claude Code (the same Claude as the user's VS Code
-chat) and runs it in a project folder: BUILD from requirements, then an independent REVIEW,
-then one FIX round for what the review found. Finally the project opens in VS Code, where
-every session can be resumed in the Claude panel.
+chat) and runs it in a project folder: BUILD from requirements, then a CHECK by a separate
+Claude that runs the app against every requirement, then FIX and CHECK AGAIN until it passes
+(at most MAX_FIX_ROUNDS fixes). "Passed" is only ever the checker's explicit verdict. The
+project is open in VS Code, where every session can be resumed in the Claude panel.
+
+Building never publishes anything: GitHub + Vercel is pc.deploy (deploy.py), a separate tool
+that runs only when the user asks to deploy.
 
 What Claude may do without asking (the user's choice): create/edit files in the project
 folder and run commands there, including project-local installs (npm install in the
@@ -13,6 +17,7 @@ then asks the user (pc.run approval) and continues the build.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -31,10 +36,12 @@ SPEC = {
     "description": "Build, review or change a software project with Claude Code on this PC "
                    "(the user's own Claude, same as their VS Code chat). action=build: give the "
                    "FULL requirements (and attached requirement files); Claude analyses them, "
-                   "writes SPEC.md, builds and tests the project, then a separate Claude "
-                   "review runs and one fix round follows. action=review: review an existing "
-                   "project. action=change: more work on a project built before. Runs for "
-                   "minutes; the project opens in VS Code at the end. If the result lists "
+                   "writes SPEC.md, builds and tests the project; a separate Claude then "
+                   "checks it works against every requirement, and problems are fixed and "
+                   "checked again until it passes. action=review: check an existing "
+                   "project. action=change: more work on a project built before (also "
+                   "checked and fixed). Never publishes. The result starts with VERIFIED or "
+                   "NOT VERIFIED — tell the user which. Runs for a long time. If it lists "
                    "NEEDS_INSTALL, those system-wide installs need the user's approval (run "
                    "them with pc.run), then call action=change to continue.",
     "input_schema": {"type": "object", "properties": {
@@ -63,7 +70,13 @@ _SENSITIVE = ["npm install -g", "npm i -g", "npm install --global", "npm i --glo
               "python -m pip install", "py -m pip install", "python3 -m pip install",
               "winget", "choco", "scoop", "msiexec", "Start-Process", "runas", "sudo",
               "Install-Module", "Install-Package", "Set-ExecutionPolicy", "reg add",
-              "reg delete", "setx", "git push", "npm publish", "docker push"]
+              "reg delete", "setx", "git push", "npm publish", "docker push",
+              # Publishing is pc.deploy's job, and only when the user asks for it.
+              "gh repo", "gh release", "gh api", "vercel", "npx vercel", "npx --yes vercel",
+              "npx -y vercel", "npx vercel@latest", "npx --yes vercel@latest",
+              "npx -y vercel@latest", "netlify", "npx netlify"]
+MAX_FIX_ROUNDS = 3
+TOTAL_S = 3.7 * 3600             # everything in one call; the server waits 4 h
 DISALLOWED_TOOLS = [f"{tool}({cmd}:*)" for cmd in _SENSITIVE for tool in ("Bash", "PowerShell")]
 
 RULES = (
@@ -73,8 +86,9 @@ RULES = (
     "virtual environment in this folder (`python -m venv .venv`, then "
     "`.venv/Scripts/python -m pip install ...`).\n"
     "- SENSITIVE commands are blocked and need the user: system-wide installs (npm -g, pip "
-    "outside .venv, winget, choco, scoop, .msi), admin/elevation, registry, git push or "
-    "publishing. If you need one, don't work around it; finish everything else and end "
+    "outside .venv, winget, choco, scoop, .msi), admin/elevation, registry, git push, "
+    "creating repositories, deploying or publishing anywhere. If you need an install, don't "
+    "work around it; finish everything else and end "
     "with a line `NEEDS_INSTALL: <exact command> — <why>` for each.\n"
     "- Don't start long-running servers and leave them running; start, check, stop.\n"
     "- Don't ask questions — nobody can answer. Make sensible choices and note them.\n"
@@ -136,7 +150,37 @@ class ClaudeCode:
         self.fetch = fetch      # (upload id, inbox) -> local file: a document sent from the phone
         self._proc: subprocess.Popen | None = None
         self._cancelled = False
+        self._timed_out = False
+        self._deadline = time.monotonic() + TOTAL_S
+        self._needs: set[str] = set()      # NEEDS_INSTALL lines from every Claude run
         self._lock = threading.Lock()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancelled
+
+    def sh(self, cmd: list[str], cwd: Path, *, timeout_s: int = 120, stdin: str = "",
+           env: dict | None = None) -> tuple[int, str]:
+        """Run one command (git, gh, vercel); Stop kills it too. (exit code, output)."""
+        if self._cancelled:
+            return 130, "stopped"
+        try:
+            self._proc = p = subprocess.Popen(
+                cmd, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                env={**os.environ, **(env or {})},
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError as e:
+            return 127, str(e)
+        try:
+            out, _ = p.communicate(stdin, timeout=timeout_s)
+            return p.returncode, out or ""
+        except subprocess.TimeoutExpired:
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return 124, f"timed out after {timeout_s}s"
+        finally:
+            self._proc = None
 
     def cancel(self) -> None:
         self._cancelled = True
@@ -148,7 +192,12 @@ class ClaudeCode:
 
     # ----------------------------------------------------------------- one Claude run
     def _claude(self, cwd: Path, prompt: str, *, review: bool = False, resume: str = "",
-                timeout_s: int = 3600) -> dict:
+                timeout_s: int = 7200) -> dict:
+        if self._cancelled:
+            return {"ok": False, "error": "stopped"}
+        timeout_s = min(timeout_s, self._deadline - time.monotonic())
+        if timeout_s < 60:
+            return {"ok": False, "error": "ran out of time (about 3.7 hours in total)"}
         base = list(self.exe) if isinstance(self.exe, (list, tuple)) else [self.exe]
         cmd = base + ["-p", "--output-format", "stream-json", "--verbose"]
         if review:
@@ -174,7 +223,10 @@ class ClaudeCode:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as e:
             return {"ok": False, "error": f"couldn't start Claude Code: {e}"}
-        killer = threading.Timer(timeout_s, self.cancel)
+        def too_long() -> None:
+            self._timed_out = True
+            self.cancel()
+        killer = threading.Timer(timeout_s, too_long)
         killer.start()
         try:
             p.stdin.write(prompt)
@@ -200,10 +252,13 @@ class ClaudeCode:
             killer.cancel()
             self._proc = None
         if self._cancelled:
-            return {"ok": False, "error": "stopped", "session": session}
+            return {"ok": False, "session": session, "error":
+                    "it took too long and was stopped" if self._timed_out else "stopped"}
         if not final:
             return {"ok": False, "error": f"Claude Code ended without a result. {err.strip()}"[:700],
                     "session": session}
+        self._needs |= {m.strip() for m in re.findall(
+            r"NEEDS_INSTALL:\s*(.+)", str(final.get("result") or ""))}
         return {"ok": not final.get("is_error"), "text": str(final.get("result") or ""),
                 "session": final.get("session_id") or session,
                 "cost": float(final.get("total_cost_usd") or 0.0),
@@ -217,7 +272,8 @@ class ClaudeCode:
             return {"ok": False, "error": "Claude Code isn't installed on this PC (the `claude` "
                                           "command wasn't found)"}
         with self._lock:
-            self._cancelled = False
+            self._cancelled = self._timed_out = False
+            self._needs, self._deadline = set(), time.monotonic() + TOTAL_S
             try:
                 return self._run(args)
             except Exception as e:                           # noqa: BLE001
@@ -252,6 +308,7 @@ class ClaudeCode:
         if action in ("build", "change"):
             if action == "build":
                 (d / "docs").mkdir(exist_ok=True)
+                state.pop("changes", None)
                 if reqs:
                     (d / "docs" / "REQUIREMENTS.md").write_text(reqs, encoding="utf-8")
                 self.progress(f"Claude Code is analysing the requirements in {d.name}…")
@@ -259,6 +316,8 @@ class ClaudeCode:
                 res = self._claude(d, prompt)
             else:
                 self.progress(f"Claude Code is working on {d.name}…")
+                if extra or reqs:        # the checker must know what the user asked for later
+                    state["changes"] = (state.get("changes") or [])[-19:] + [(extra or reqs)[:1500]]
                 res = self._claude(d, RULES + "\nNEXT TASK FOR THIS PROJECT:\n" +
                                    (extra or reqs or "Continue where you left off.") +
                                    "\n\nEnd with a short summary of what you changed.",
@@ -269,47 +328,83 @@ class ClaudeCode:
                         "text": "\n".join(report)}
             state["build_session"] = res["session"]
             _save(state_f, state)
-            report.append(f"BUILD ({res['minutes']} min):\n{_clip(res['text'], 2500)}")
+            report.append(f"BUILD ({res['minutes']} min):\n{_clip(res['text'], 1800)}")
 
-        # Independent review (a fresh session, read-only).
-        self.progress("A separate Claude session is reviewing the project…")
-        rev = self._claude(d, _review_prompt(extra if action == "review" else ""), review=True)
-        cost += rev.get("cost", 0.0)
-        if not rev.get("ok"):
-            report.append(f"REVIEW failed: {rev.get('error')}")
-            return self._finish(args, d, report, cost, state, state_f)
-        issues = _issues(rev["text"])
-        state["review_session"] = rev["session"]
-        report.append(f"REVIEW ({rev['minutes']} min): " +
-                      (f"{len(issues)} issue(s) to fix" if issues else "no blocking issues") +
-                      "\n" + _clip(rev["text"], 2000))
-
-        if issues and action in ("build", "change"):
-            self.progress(f"Claude Code is fixing {len(issues)} review finding(s)…")
-            fix = self._claude(d, RULES + "\nA REVIEWER found these problems. Fix each one, "
-                               "re-run the build/tests, and end with what you fixed:\n" +
-                               "\n".join(f"- {i}" for i in issues),
-                               resume=state.get("build_session", ""))
-            cost += fix.get("cost", 0.0)
-            if fix.get("ok"):
-                state["build_session"] = fix["session"]
-                report.append(f"FIXES ({fix['minutes']} min):\n{_clip(fix['text'], 1500)}")
-            else:
-                report.append(f"FIXES failed: {fix.get('error')}")
-        return self._finish(args, d, report, cost, state, state_f)
-
-    def _finish(self, args, d: Path, report: list[str], cost: float, state, state_f) -> dict:
+        q = self.quality_loop(d, state, focus=extra if action == "review" else "",
+                              fix=action != "review")
         _save(state_f, state)
-        needs = sorted({m.strip() for m in re.findall(r"NEEDS_INSTALL:\s*(.+)", "\n".join(report))})
+        return self._finish(args, d, report + q["notes"], cost + q["cost"], q)
+
+    def quality_loop(self, d: Path, state: dict, *, focus: str = "", fix: bool = True) -> dict:
+        """CHECK (a fresh, read-only Claude runs the app against the requirements) -> FIX ->
+        CHECK again, until the checker says PASS. Each check is a new session, so nobody
+        marks their own work. Returns {verified, issues, notes, cost, why}."""
+        notes: list[str] = []
+        cost, issues, rounds = 0.0, [], 0
+        state["verified"] = ""
+        while True:
+            self.progress("A separate Claude is checking the app against the requirements…"
+                          if not rounds else f"Checking again after fix {rounds}…")
+            rev = self._claude(d, _review_prompt(focus, issues, state.get("changes")), review=True)
+            cost += rev.get("cost", 0.0)
+            if not rev.get("ok"):
+                why = f"the check didn't finish: {rev.get('error')}"
+                notes.append("CHECK failed: " + str(rev.get("error")))
+                return {"verified": False, "issues": issues, "notes": notes, "cost": cost, "why": why}
+            state["review_session"] = rev["session"]
+            issues, verdict = _issues(rev["text"]), _verdict(rev["text"])
+            notes.append(f"CHECK {rounds + 1} ({rev['minutes']} min): " +
+                         (f"{len(issues)} problem(s)" if issues else verdict or "no verdict") +
+                         "\n" + _clip(rev["text"], 1200))
+            if verdict == "PASS" and not issues:
+                state["verified"] = fingerprint(d)
+                self.progress("The check passed: it works as required.")
+                return {"verified": True, "issues": [], "notes": notes, "cost": cost, "why": ""}
+            if not issues:
+                return {"verified": False, "issues": [], "notes": notes, "cost": cost,
+                        "why": "the checker didn't confirm that it works"}
+            if not fix or rounds >= MAX_FIX_ROUNDS:
+                return {"verified": False, "issues": issues, "notes": notes, "cost": cost,
+                        "why": f"{len(issues)} problem(s) left" +
+                               (f" after {rounds} fix rounds" if fix else "")}
+            rounds += 1
+            self.progress(f"Claude Code is fixing {len(issues)} problem(s) — round {rounds} of "
+                          f"at most {MAX_FIX_ROUNDS}…")
+            res = self.fix(d, state, issues)
+            cost += res.get("cost", 0.0)
+            if not res.get("ok"):
+                notes.append(f"FIX failed: {res.get('error')}")
+                return {"verified": False, "issues": issues, "notes": notes, "cost": cost,
+                        "why": f"the fix didn't finish: {res.get('error')}"}
+            notes.append(f"FIX {rounds} ({res['minutes']} min):\n{_clip(res['text'], 900)}")
+
+    def fix(self, d: Path, state: dict, issues: list[str]) -> dict:
+        res = self._claude(d, RULES + "\nA REVIEWER found these problems. Fix the cause of each "
+                           "one (never weaken a test or drop a requirement to make it pass), add "
+                           "a test that would have caught it where sensible, re-run the "
+                           "build/tests, and end with what you fixed:\n" +
+                           "\n".join(f"- {i}" for i in issues),
+                           resume=state.get("build_session", ""))
+        if res.get("ok"):
+            state["build_session"] = res["session"]
+        return res
+
+    def _finish(self, args, d: Path, report: list[str], cost: float, q: dict) -> dict:
+        # The verdict and anything the user must do go FIRST: the server keeps only the
+        # beginning of a long result.
+        head = [f"VERIFIED — a separate check confirmed it works as required. Project: {d}"
+                if q["verified"] else
+                f"NOT VERIFIED — {q['why']}. Tell the user it is not finished. Project: {d}"]
+        if q["issues"]:
+            head.append("STILL WRONG:\n" + "\n".join(f"- {_clip(i, 220)}" for i in q["issues"][:8]))
+        needs = sorted(self._needs)
         if needs:
-            report.append("NEEDS_INSTALL (sensitive — ask the user, run with pc.run once they "
-                          "approve, then pc.claude action=change to continue):\n" +
-                          "\n".join(f"- {n}" for n in needs))
-        if args.get("open_vscode", True) and self.vscode:
-            report.append("It's open in VS Code; the Claude sessions are under the Claude "
-                          "panel's past conversations for this folder.")
-        report.append(f"Claude Code cost about ${cost:.2f} on the user's Claude account.")
-        return {"ok": True, "text": "\n\n".join(report)[:9000]}
+            head.append("NEEDS_INSTALL (sensitive — ask the user, run with pc.run once they "
+                        "approve, then pc.claude action=change to continue):\n" +
+                        "\n".join(f"- {n}" for n in needs))
+        head.append(f"Claude Code cost about ${cost:.2f} on the user's Claude account. Nothing was "
+                    "published; the user can say 'deploy the application' when they want that.")
+        return {"ok": True, "text": "\n\n".join(head + report[1:])[:9000]}
 
     def _open_vscode(self, d: Path) -> bool:
         if not self.vscode:
@@ -355,10 +450,21 @@ def _build_prompt(reqs: str, extra: str, files: list[str]) -> str:
              (f" (also the attached files: {', '.join(files)})" if files else "") +
              " and write SPEC.md — goals, features, user flows, tech stack, data model, "
              "assumptions you made, and acceptance criteria you can check.\n"
-             "2. BUILD it step by step. Keep it simple and idiomatic; pick a mainstream stack "
-             "unless one is specified.\n"
-             "3. TEST: add tests for the core logic and run them; build/run the app and check "
-             "the acceptance criteria. Fix what fails.\n"
+             "Number every requirement (R1, R2, …) and give each one an acceptance criterion; "
+             "cover ALL of them — if one truly can't be done here, say so in SPEC.md.\n"
+             "2. BUILD it step by step, to the standard of a product you'd hand to a paying "
+             "client: real features (no placeholders, dead buttons or fake data passed off as "
+             "real), a clean consistent responsive UI with loading/empty/error states, input "
+             "validation, proper authentication and permissions where there are users, secrets "
+             "only in environment variables (with a .env.example). Keep the code simple and "
+             "idiomatic; pick a mainstream stack unless one is specified.\n"
+             "   HOSTING: the user may later deploy to Vercel (serverless, no lasting disk). "
+             "Unless the requirements say otherwise choose a stack that runs there, e.g. "
+             "Next.js, with data access behind one module so a hosted database can be used "
+             "via DATABASE_URL. Do NOT deploy or publish anything yourself.\n"
+             "3. TEST: add tests for the core logic and run them; then start the app and use "
+             "it: go through every requirement's acceptance criterion and the main user flows "
+             "end to end. Fix what fails and repeat until all pass.\n"
              "4. Write README.md: what it is, how to install, run and test it.\n"
              "5. End with a short summary: what was built, how to run it, what's not done.\n"]
     if extra:
@@ -368,19 +474,61 @@ def _build_prompt(reqs: str, extra: str, files: list[str]) -> str:
     return "".join(parts)
 
 
-def _review_prompt(focus: str) -> str:
-    return (RULES + "\nYOUR JOB: an independent, strict CODE REVIEW of this project. Do NOT "
-            "edit any file. Read SPEC.md, docs/ and README.md if present, then the code. Run "
-            "the tests and the build. Check: requirements/acceptance criteria met, bugs, "
-            "security problems, broken install/run steps, missing error handling.\n" +
+def _review_prompt(focus: str, previous: list[str] | None = None,
+                   changes: list[str] | None = None) -> str:
+    return (RULES + "\nYOUR JOB: an independent, strict CODE REVIEW and acceptance check of this "
+            "project. Do NOT edit any project file. Someone else built it: believe only what you "
+            "see working.\n"
+            "1. Read docs/ (the user's requirements), SPEC.md, README.md, then the code. The "
+            "REQUIREMENTS decide, not SPEC.md: report anything SPEC.md dropped.\n"
+            "2. Follow the README from scratch: install, build, run the tests.\n"
+            "3. Start the app and exercise it (HTTP requests; a browser if available): go "
+            "through EVERY requirement and the main user flows, including wrong input, missing "
+            "permissions and empty data. Stop the app afterwards.\n"
+            "4. Look for bugs, security problems, placeholders and broken steps.\n" +
+            ("These were reported before and should be fixed now — check each one again:\n" +
+             "\n".join(f"- {i}" for i in previous) + "\n" if previous else "") +
+            ("The user asked for these changes later; where they differ from the original "
+             "requirements, the change wins:\n" + "\n".join(f"- {c}" for c in changes) + "\n"
+             if changes else "") +
             (f"FOCUS: {focus}\n" if focus else "") +
-            "End with your findings, then exactly one line per problem that MUST be fixed:\n"
+            "End with one line per requirement: `R<n>: pass|fail — <what you saw>`, then "
+            "exactly one line per problem that MUST be fixed:\n"
             "ISSUE: <file> — <problem> — <fix>\n"
-            "(no ISSUE lines if it's ready). Minor style points don't get ISSUE lines.\n")
+            "(minor style points don't get ISSUE lines), and as the very last line:\n"
+            "VERDICT: PASS   (only if you ran it and every requirement works)\n"
+            "VERDICT: FAIL   (anything else, including when you couldn't run it)\n")
 
 
 def _issues(text: str) -> list[str]:
-    return [m.strip() for m in re.findall(r"^\s*[-*]?\s*ISSUE:\s*(.+)$", text or "", re.M)][:25]
+    return [m.strip() for m in re.findall(r"^\s*[-*]?\s*\**ISSUE:\**\s*(.+)$", text or "", re.M)][:25]
+
+
+def _verdict(text: str) -> str:
+    """The checker's explicit verdict; '' if it gave none (which is never a pass)."""
+    found = re.findall(r"^\W*VERDICT:\W*(PASS|FAIL)\b", text or "", re.M)
+    return found[-1] if found else ""
+
+
+_NOT_SOURCE = {"node_modules", ".git", ".zoro", ".venv", "venv", ".vercel", ".next", "dist", "build",
+               "out", "coverage", "__pycache__", ".pytest_cache", "data", "uploads", ".turbo"}
+
+
+def fingerprint(d: Path) -> str:
+    """Identifies the exact source that was checked: any later edit makes it stale."""
+    h = hashlib.sha256()
+    for root, dirs, files in os.walk(d):
+        dirs[:] = sorted(x for x in dirs if x not in _NOT_SOURCE)
+        for name in sorted(files):
+            # Ignore rules and files the Vercel CLI writes don't change what was checked.
+            if name in (".gitignore", ".vercelignore", ".env.local") or name.endswith((".db", ".sqlite", ".sqlite3", ".log", "-wal", "-shm", ".tsbuildinfo")):
+                continue
+            f = Path(root) / name
+            try:
+                h.update(f.relative_to(d).as_posix().encode() + b"\0" + f.read_bytes() + b"\0")
+            except OSError:
+                continue
+    return h.hexdigest()
 
 
 def _describe(block: dict, cwd: Path) -> str:

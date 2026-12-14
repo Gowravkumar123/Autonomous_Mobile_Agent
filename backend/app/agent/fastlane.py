@@ -9,12 +9,15 @@ app) goes to the full agent unchanged — the fast lane never guesses.
   play <song/video> [on youtube]-> youtube.search + open the top video  (desktop)
   open <website / known site>   -> open the URL                         (desktop)
   open <configured app>         -> open_app                             (desktop)
+  deploy [<project>]            -> pc.deploy: GitHub + Vercel           (desktop)
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 from typing import Optional
+
+from .deploy_intent import deploy_intent, only_deploy
 
 # Leading address / politeness and trailing filler that don't change the command.
 _LEAD = re.compile(
@@ -300,6 +303,9 @@ def parse(prompt: str) -> Optional[Command]:
     c = _control(t) or _camera(t)
     if c is not None:
         return c
+    what = only_deploy(t)
+    if what is not None and deploy_intent(prompt) == "yes":
+        return Command("deploy", what, needs_device=True)
     m = _WEATHER.match(t)
     if m:
         return Command("weather", m["place"].strip(" .'-"), needs_device=False)

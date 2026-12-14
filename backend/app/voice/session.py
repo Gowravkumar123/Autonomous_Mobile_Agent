@@ -26,6 +26,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
+from ..agent.deploy_intent import deploy_intent, is_software_job
 from .audio import FRAME_BYTES, FRAME_MS, Vad, frames, pcm_to_wav, wav_to_pcm16k
 
 log = logging.getLogger("agent.voice")
@@ -733,7 +734,13 @@ class VoiceSession:
     async def _start(self, text: str) -> tuple[str, str]:
         # "...on my PC/laptop" said to the PHONE: the task runs on the user's computer.
         heard = getattr(self, "_heard", "")
-        if ON_PC.search(text) or ON_PC.search(heard):
+        if (deploy_intent(text) == "yes" and deploy_intent(heard) != "yes"
+                and not YES.match(heard)):
+            # The brain's wording, not the user's: going public needs their own word.
+            self.pending = Pending("confirm_task", text=text)
+            return ("Should I deploy it now — put it on GitHub and make it live on Vercel? "
+                    "Say yes, or no.", "confirm_task")
+        if ON_PC.search(text) or ON_PC.search(heard) or is_software_job(text):
             text = _PC_PREFIX.sub("", text) or text     # the app's "PC: " marker
             try:
                 self.task_id = await self.b.create_task(text, target="desktop")
@@ -926,6 +933,8 @@ def _plain_command(text: str) -> bool:
     c = parse(text)
     if c is None or c.kind in ("chat", "ask"):
         return False
+    if c.kind == "deploy":                 # "deploy it" = the latest project
+        return True
     if re.search(r"\b(it|that|this|again|same|those|these|instead|meant|not)\b",
                  c.arg + " " + text, re.I):
         return False

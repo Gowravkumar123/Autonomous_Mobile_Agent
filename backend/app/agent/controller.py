@@ -397,7 +397,7 @@ class AgentController:
             return {"ok": False, "error": "device not connected"}
         try:
             # Claude Code builds a whole project (build + review + fixes): allow hours.
-            res = await device.request("tool", timeout=4 * 3600.0 if name == "pc.claude"
+            res = await device.request("tool", timeout=4 * 3600.0 if name in ("pc.claude", "pc.deploy")
                                        else 200.0, name=name, args=args)
         except (RuntimeError, OSError, asyncio.TimeoutError) as e:
             return {"ok": False, "error": f"device tool failed ({type(e).__name__})"}
@@ -464,6 +464,8 @@ class AgentController:
                      "chat": ["Answer directly"],
                      "volume": ["Set the volume (pc.volume)"], "media": ["Media key (pc.media)"],
                      "tabs": ["Close Zoro's tabs (pc.tabs)"],
+                     "deploy": ["Check the project, push it to GitHub and deploy it to "
+                                "Vercel (pc.deploy)"],
                      "camera": ["Countdown, then capture (camera.capture)"],
                      "canva_design": ["Make it with Canva (canva.make-design)",
                                       "Open the new design"]}[cmd.kind]
@@ -571,6 +573,35 @@ class AgentController:
             if not ok:
                 return hand_over(f"{name} failed: {str(res.get('error'))[:120]}")
             return finish(str(res.get("text") or "Done."))
+        if cmd.kind == "deploy":
+            # The user said "deploy": fixed steps on the PC. A failure ends here with the
+            # reason — the agent must not go and click through GitHub's website instead.
+            args = {"project": cmd.arg} if cmd.arg else {}
+            if "pc.deploy" not in {x["name"] for x in await self._device_tools(task)}:
+                res = {"ok": False, "error": "the Zoro app on this PC is too old to deploy — "
+                                             "restart it to update"}
+            else:
+                res = await self._call_device_tool(task, "pc.deploy", args)
+            ok = bool(res.get("ok"))
+            text = str(res.get("text") or res.get("error") or "")
+            label = f"call pc.deploy({json.dumps(args)[:80]}) -> {'ok' if ok else 'error'}"
+            task.history.append(label)
+            task.tool_results.append({"tool": "pc.deploy", "args": args, "ok": ok,
+                                      "text": text[:3000]})
+            self.store.publish(task.id, "tool", label, ok=ok)
+            audit(task.id, "tool_call", "pc.deploy", args=args, ok=ok,
+                  error="" if ok else text[:300])
+            if ok:
+                return finish(text)
+            task.reported_done = True
+            if task.cancel_requested:
+                task.summary = "Stopped. " + text
+                task.set_state(TaskState.CANCELLED, "cancelled by the user")
+            else:
+                task.summary = "[FAIL] " + text
+                task.set_state(TaskState.FAILED, text[:200])
+            self._emit(task)
+            return True
         target, title = cmd.arg, ""
         if cmd.kind == "canva_design":
             if "canva.make-design" not in {x["name"] for x in await self._device_tools(task)}:
@@ -855,6 +886,25 @@ class AgentController:
                                   error="not approved")
                 task.approvals_granted += 1
                 task.set_state(TaskState.RUNNING)
+            if name == "pc.deploy":
+                # Puts the project on GitHub and the internet: only on the user's own words.
+                from .deploy_intent import deploy_intent
+                asked = deploy_intent(task.prompt)
+                if asked == "no":
+                    return record(False, "the user did not ask to deploy — don't. Finish, and "
+                                         "mention they can say 'deploy the application'",
+                                  error="not asked to deploy")
+                if asked == "unclear":
+                    decision = PolicyDecision(False, action, True, 3,
+                                              "Put this project on GitHub (private) and make it "
+                                              "public on the internet with Vercel")
+                    device = (self.devices.get(task.device_id) if task.device_id else None)
+                    outcome, _ = await self._approval_pause(task, device, decision, action, screen)
+                    if task.cancel_requested or outcome != "approved":
+                        return record(False, "the user did not approve deploying — don't",
+                                      error="not approved")
+                    task.approvals_granted += 1
+                    task.set_state(TaskState.RUNNING)
             if name.startswith("camera.") and not _ASKED_FOR_CAMERA.search(task.prompt or ""):
                 # The user didn't ask for a photo/video: the camera only opens with a yes.
                 what = "record a video" if args.get("mode") == "video" else "take a photo"

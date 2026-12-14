@@ -878,6 +878,17 @@ async def phone_to_pc() -> None:
     s.task_id = ""
     reply, intent = await s._route("open the settings app", 0.9, "typed")
     check(created[-1] == ("open the settings app", ""), "a normal request stays on the phone")
+    for said in ("Zoro deploy the application", "build me a todo app"):
+        s.task_id = ""
+        await s._route(said, 0.9, "typed")
+        check(created.pop()[1] == "desktop", f"'{said}' from the phone runs on the PC")
+    # Only the user's own words deploy: the brain's rewording is confirmed first.
+    s.task_id, s._heard = "", "the app looks good now"
+    reply, intent = await s._start("deploy the application")
+    check(intent == "confirm_task" and len(created) == 2 and "Vercel" in reply,
+          "the user never said deploy -> asked first, nothing started")
+    await s._route("yes", 0.9, "typed")
+    check(created.pop() == ("deploy the application", "desktop"), "...and a yes deploys")
     s.task_id = ""
     pc_online["on"] = False
     reply, intent = await s._route("PC: open notepad", 0.9, "typed")
