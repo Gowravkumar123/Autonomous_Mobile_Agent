@@ -650,10 +650,84 @@ class AgentController:
             return finish(f"Made a new Canva design, '{title}', and opened it for you ({target}).")
         return finish(f"Opened {cmd.arg}.")
 
+    async def _software_lane(self, task: Task, goal: str = "") -> bool:
+        """"Build me a portfolio website [and deploy it]" -> Claude Code on the PC, directly.
+        Live: the general planner didn't know it could build, planned to clone a Vercel
+        template, searched the web and reported the search summary as the result.
+        Deploys only if the user's own words say so AND the build passed its check."""
+        from .deploy_intent import build_args, build_job, deploy_intent
+        if not (task.executor == "desktop" or task.device_id.startswith("desktop-")) or \
+                task.facts.get("build_result"):
+            return False
+        what = build_job(task.prompt)
+        if what is None and goal:
+            what = build_job(goal)               # the request in the model's clearer words
+        if what is None:
+            return False
+        await self._select_executor(task)
+        if task.state in TERMINAL:
+            return True
+        names = {x["name"] for x in await self._device_tools(task)}
+        if "pc.claude" not in names:
+            return False
+        deploy = deploy_intent(task.prompt) == "yes"
+        task.goal, task.skill = task.goal or task.prompt[:300], task.skill or "generic"
+        task.plan = ["Build it with Claude Code, check it against the request and fix what's "
+                     "wrong (pc.claude)"] + (["Put it on GitHub and Vercel (pc.deploy)"] if deploy else [])
+        task.log("note", f"software lane: build {what!r}" + (" and deploy" if deploy else ""))
+        audit(task.id, "software_lane", what, deploy=deploy)
+        task.set_state(TaskState.RUNNING)
+        self._emit(task)
+
+        async def step(name: str, args: dict) -> tuple[bool, str]:
+            res = await self._call_device_tool(task, name, args)
+            ok, text = bool(res.get("ok")), str(res.get("text") or res.get("error") or "")
+            label = f"call {name}({json.dumps({k: v for k, v in args.items() if k != 'requirements'})[:80]})" \
+                    f" -> {'ok' if ok else 'error'}"
+            task.history.append(label)
+            task.tool_results.append({"tool": name, "args": {"project": args.get("project", "")},
+                                      "ok": ok, "text": text[:3000]})
+            self.store.publish(task.id, "tool", label, ok=ok)
+            audit(task.id, "tool_call", name, ok=ok, error="" if ok else text[:300])
+            return ok, text
+
+        def end(ok: bool, text: str) -> bool:
+            task.reported_done = True
+            if task.cancel_requested:
+                task.summary = "Stopped. " + text
+                task.set_state(TaskState.CANCELLED, "cancelled by the user")
+            else:
+                task.summary = ("[OK] " if ok else "[FAIL] ") + text
+                task.set_state(TaskState.COMPLETED if ok else TaskState.FAILED,
+                               "software lane" if ok else text[:200])
+            self._emit(task)
+            return True
+
+        ok, built = await step("pc.claude", build_args(task.prompt, what))
+        if not ok or task.cancel_requested:
+            return end(False, built[:3000])
+        if "NEEDS_INSTALL" in built:
+            # Those installs need the user's tap: the agent asks, then continues the build.
+            task.facts["build_result"] = ("ALREADY BUILT — don't build again. Run the installs it "
+                                          "needs, then pc.claude action=change. " + built[:1500])
+            task.plan = []
+            task.set_state(TaskState.CREATED)
+            return False
+        if not built.startswith("VERIFIED"):
+            return end(False, built[:3000])
+        if not deploy:
+            return end(True, built[:3000])
+        if "pc.deploy" not in names:
+            return end(False, "It's built, but the Zoro app on this PC is too old to deploy. " + built[:2500])
+        task.plan_step = 1
+        self._emit(task)
+        ok, text = await step("pc.deploy", {})              # no name = the one just built
+        return end(ok, text + ("" if ok else "\n\nThe project itself is built and passed its check."))
+
     async def _run_task_inner(self, task: Task) -> None:
         session = None
         try:
-            if await self._fast_lane(task):
+            if await self._fast_lane(task) or await self._software_lane(task):
                 return
             await self._plan_phase(task)
             if task.state in TERMINAL:
@@ -1177,6 +1251,8 @@ class AgentController:
         await analyze_intent(task, self.llm,
                              self.tools.names() if self.tools is not None else None,
                              task.memory_context)
+        if not task.memory_only and await self._software_lane(task, task.goal):
+            return
         notes = await self._apply_memory_requests(task)
         if task.memory_only:
             # "Remember that ..." / "forget ..." alone: done — no app, browser or tools.

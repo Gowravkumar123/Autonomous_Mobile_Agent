@@ -67,15 +67,52 @@ def only_deploy(t: str) -> str | None:
 
 
 # "Build me a todo app": software is made on the PC (Claude Code lives there).
+_MID = (r"(?:(?!on\b|in\b|for\b|with\b|to\b|of\b|from\b|call\b|post\b|note\b|group\b|poster\b|logo\b|"
+        r"video\b|and\b)[\w-]+\s+){0,5}")
+_NOUN = (r"(?:web ?app|web ?site|web ?page|landing page|application|app|portal|software|dashboard|"
+         r"project|portfolio|game|api|chatbot|saas|mvp)")
 _BUILD = re.compile(
-    r"^\W*(?:(?:hey|ok|okay|zoro|please|now|(?:can|could|will|would) you(?: please)?|i want you to|"
-    r"i need you to)[\s,]+)*(?:build|develop|code|create|make)\s+(?:me\s+)?(?:an?|the|my|this|our)\s+"
-    r"(?:(?!on\b|in\b|for\b|with\b|to\b|of\b|from\b|call\b|post\b|design\b|note\b|group\b|poster\b|"
-    r"logo\b|video\b)[\w-]+\s+){0,4}(?:app|application|website|web ?app|web ?site|portal|software|"
-    r"dashboard|project)\b", re.I)
+    r"(?:^|[.,;:!?\n]\s*|\b(?:and|then)\s+)\W*"
+    r"(?:(?:hey|ok|okay|zoro|please|now|so|(?:can|could|will|would) you(?: please)?|i want(?: you)? to|"
+    r"i need(?: you)? to|help me(?: to)?)[\s,]+)*"
+    # "make the app faster" changes something; "make a todo app" builds it.
+    r"(?:(?:build|develop|code)\s+(?:me\s+)?(?:an?|the|my|this|our)|"
+    r"(?:create|design)\s+(?:me\s+)?(?:an?|my|our)|make\s+(?:me\s+)?an?)\s+"
+    r"(?P<what>" + _MID + _NOUN + r")\b"
+    # Not a picture of one, nor something made inside another app ("a project in Jira").
+    r"(?!\s+(?:poster|banner|logo|post|thumbnail|mock-?up|presentation|slides?|icon|cover|flyer|video)\b)"
+    r"(?!\s+(?:in|on|with|using)\s+(?:my\s+|the\s+)?(?:canva|figma|wix|wordpress|jira|trello|notion|"
+    r"asana|excel|word|powerpoint|github|google|photoshop|monday|clickup|linear|paint)\b)", re.I)
+_BARE = re.compile(r"^(?:project|app|application|software|website|web ?site)$", re.I)
+
+
+def build_job(prompt: str) -> str | None:
+    """What to build ("personal portfolio website"; "" when only "the project"), or None when
+    this isn't a request to build software."""
+    m = _BUILD.search(own_words(prompt)[:600])
+    if m is None:
+        return None
+    what = re.sub(r"\s+", " ", m["what"]).strip()
+    return "" if _BARE.match(what) else what
+
+
+def build_args(prompt: str, what: str) -> dict:
+    """pc.claude arguments: the user's own words, the attached documents' text and the files."""
+    _, found, _ = (prompt or "").partition("ATTACHED FILE ")
+    files = re.findall(r"^ATTACHED FILE .+? — (?:saved at (.+?)|pass `(upload:[\w-]+)` to pc\.claude.*)$",
+                       prompt or "", re.M)
+    names = re.findall(r"^ATTACHED FILE (.+?) — ", prompt or "", re.M)
+    if not what and names:
+        what = re.sub(r"\.\w+$", "", names[0])
+    docs = ("\n\nATTACHED FILE " + prompt.split("ATTACHED FILE ", 1)[1]) if found else ""
+    out = {"action": "build", "project": (what or "new project")[:60], "new": True,
+           "requirements": (own_words(prompt) + docs)[:60000]}
+    paths = [a.strip() or b for a, b in files][:10]
+    if paths:
+        out["files"] = paths
+    return out
 
 
 def is_software_job(text: str) -> bool:
     """Building or deploying a project: runs on the PC even when asked from the phone."""
-    t = own_words(text)
-    return deploy_intent(t) == "yes" or bool(_BUILD.search(t))
+    return deploy_intent(text) == "yes" or build_job(text) is not None

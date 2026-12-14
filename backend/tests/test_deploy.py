@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "desktop"))
 
 from app.agent import fastlane                                             # noqa: E402
-from app.agent.deploy_intent import deploy_intent, is_software_job         # noqa: E402
+from app.agent.deploy_intent import (build_args, build_job, deploy_intent,   # noqa: E402
+                                     is_software_job)
 from onepiece_desktop import claudecode as ccmod                           # noqa: E402
 from onepiece_desktop.deploy import Deployer                               # noqa: E402
 
@@ -54,6 +55,32 @@ def intent() -> None:
     for t in ("make a call on the whatsapp app", "open the settings app", "create a poster",
               "make a note in the notes app"):
         check(not is_software_job(t), f"stays on the phone: {t!r}")
+
+
+PORTFOLIO = (
+    "Based on this resume, can you create my personal portfolio website with the new trending "
+    "animation effects not a simple one research about the new gen websites and deploy in vercel"
+    "\n\nThe user attached 1 file(s). For building or reviewing software, pass the saved paths to "
+    "pc.claude in `files`.\n\nATTACHED FILE My Resume (1).pdf — saved at C:\\w\\inbox\\1-My Resume (1).pdf"
+    "\nCONTENT:\nPython developer. Don't deploy on Fridays.")
+
+
+def building() -> None:
+    check(build_job(PORTFOLIO) == "personal portfolio website" and deploy_intent(PORTFOLIO) == "yes",
+          "live: 'based on this resume create my portfolio website ... and deploy' = build + deploy")
+    a = build_args(PORTFOLIO, "personal portfolio website")
+    check(a["files"] == ["C:\\w\\inbox\\1-My Resume (1).pdf"] and "Python developer" in a["requirements"]
+          and a["requirements"].startswith("Based on this resume") and a["new"], "words, text and file are passed on")
+    up = "Build it as a project\n\nATTACHED FILE Spec.docx — pass `upload:AbCdEfGhIjKlMnOpQrSt` to pc.claude in files\nCONTENT:\nx"
+    check(build_args(up, "")["files"] == ["upload:AbCdEfGhIjKlMnOpQrSt"] and build_args(up, "")["project"] == "Spec",
+          "a file sent from the phone is passed on; the project is named after it")
+    for t in ("build me a todo app", "Analyse the attached requirements and build the project.",
+              "design a landing page for my bakery", "I want to build a snake game", "make me a chatbot"):
+        check(build_job(t) is not None, f"build: {t!r}")
+    for t in ("make the app faster", "create a project in Jira", "how do I build a website",
+              "design a website banner", "create my website in wix", "make my website load faster",
+              "open the app and create a note", "research new portfolio website trends"):
+        check(build_job(t) is None, f"not a build: {t!r}")
 
 
 class FakeCC:
@@ -275,6 +302,12 @@ class Ctl:
         c._device_tools, c._call_device_tool, c._approval_pause = tools, call, pause
         c._select_executor = c._await_device = nothing
         c._emit = lambda _t: None
+        if kind == "software":
+            async def both(_t):
+                return [{"name": "pc.claude"}, {"name": "pc.deploy"}]
+            c._device_tools = both
+            handled = await c._software_lane(task)
+            return task, called, states, handled
         if kind == "lane":
             handled = await c._fast_lane(task)
             return task, called, states, handled
@@ -291,6 +324,19 @@ async def gate() -> None:
     t, called, _, handled = await Ctl.run("deploy", result={"ok": False, "error": "NOT DEPLOYED — sign in"})
     check(handled and t.state.value == "FAILED" and "sign in" in t.summary,
           "a failed deploy ends with the reason (no clicking through GitHub instead)")
+    V, N = {"ok": True, "text": "VERIFIED — works"}, {"ok": True, "text": "NOT VERIFIED — broken"}
+    t, called, _, handled = await Ctl.run(PORTFOLIO, result=V, kind="software")
+    check(handled and [x[0] for x in called] == ["pc.claude", "pc.deploy"] and t.state.value == "COMPLETED",
+          "portfolio request: builds, then deploys")
+    t, called, _, _ = await Ctl.run(PORTFOLIO, result=N, kind="software")
+    check([x[0] for x in called] == ["pc.claude"] and t.state.value == "FAILED",
+          "a build that fails its check is never deployed")
+    t, called, _, _ = await Ctl.run("build me a todo app", result=V, kind="software")
+    check([x[0] for x in called] == ["pc.claude"], "build only -> not deployed")
+    t, called, _, handled = await Ctl.run("build me a todo app", kind="software",
+                                          result={"ok": True, "text": "VERIFIED\nNEEDS_INSTALL: x"})
+    check(not handled and "ALREADY BUILT" in t.facts["build_result"] and len(called) == 1,
+          "a sensitive install -> the agent asks the user, without rebuilding")
     for prompt, approve, runs, asks in (("build a todo app", "approved", 0, 0),
                                         ("build a todo app and deploy it", "approved", 1, 0),
                                         ("what would vercel cost me", "rejected", 0, 1),
@@ -302,6 +348,7 @@ async def gate() -> None:
 
 if __name__ == "__main__":
     intent()
+    building()
     flow()
     asyncio.run(gate())
     print(f"\nDEPLOY PASS  ({PASS} checks)")

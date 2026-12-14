@@ -153,6 +153,11 @@ def main() -> None:
           and "add dark mode" in c[0]["prompt"], "change continues the same Claude session")
     check("add dark mode" in c[1]["prompt"], "the checker knows about the later change")
 
+    r = tool.run({"action": "build", "project": "Todo App", "requirements": "another", "new": True})
+    check(r["ok"] and (ws / "projects" / "todo-app-2" / "SPEC.md").exists()
+          and (proj / "docs" / "REQUIREMENTS.md").read_text(encoding="utf-8").startswith("A todo app"),
+          "a new project never overwrites an existing one with the same name")
+
     # --- "verified" is only ever an explicit PASS without problems -------------------------
     def change(reviews):
         os.environ["FAKE_REVIEWS"] = reviews

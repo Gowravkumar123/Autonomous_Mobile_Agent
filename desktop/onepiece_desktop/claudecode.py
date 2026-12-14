@@ -56,6 +56,8 @@ SPEC = {
         "files": {"type": "array", "items": {"type": "string"}, "maxItems": 10,
                   "description": "attached requirement files, exactly as given: a saved path, "
                                  "or `upload:<id>` for a file sent from the phone"},
+        "new": {"type": "boolean", "description": "build: never reuse an existing folder; "
+                                                  "a number is added if the name is taken"},
         "open_vscode": {"type": "boolean"}},
         "required": ["action", "project"], "additionalProperties": False},
     "read_only": False,
@@ -296,6 +298,10 @@ class ClaudeCode:
             return {"ok": False, "error": "build needs the requirements (text or files)"}
         if action in ("review", "change") and not d.exists():
             return {"ok": False, "error": f"there's no project at {d} yet — build it first"}
+        if action == "build" and args.get("new"):
+            base, n = d, 2
+            while d.exists():
+                d, n = base.with_name(f"{base.name}-{n}"), n + 1
         d.mkdir(parents=True, exist_ok=True)
         state_f = d / ".zoro" / "claude.json"
         state = _load(state_f)
@@ -467,6 +473,19 @@ def _build_prompt(reqs: str, extra: str, files: list[str]) -> str:
              "Unless the requirements say otherwise choose a stack that runs there, e.g. "
              "Next.js, with data access behind one module so a hosted database can be used "
              "via DATABASE_URL. Do NOT deploy or publish anything yourself.\n"
+             "   LOOK: for a website or any UI, first use WebSearch/WebFetch to study current "
+             "award-level sites of this kind, then write a design direction in SPEC.md (concept, "
+             "type, colour, layout, motion) that is specific to THIS subject — never a generic "
+             "template. When effects are asked for, build them properly (e.g. a WebGL/three.js "
+             "scene, scroll-driven storytelling, kinetic type, page and cursor interactions), "
+             "smooth on a normal laptop and phone, with a fallback for reduced motion. Take "
+             "screenshots (desktop and phone width, several scroll positions) in a headless "
+             "browser, LOOK at them and improve until it is something you'd be proud to show.\n"
+             "   FACTS: use only what the documents say — no invented clients, numbers, projects "
+             "or testimonials. PRIVACY: a public site must not show a phone number, home address "
+             "or date of birth from a document unless the user asks for it; a professional "
+             "e-mail and profile links are fine. Don't offer the original document for download "
+             "if it contains them.\n"
              "3. TEST: add tests for the core logic and run them; then start the app and use "
              "it: go through every requirement's acceptance criterion and the main user flows "
              "end to end. Fix what fails and repeat until all pass.\n"
@@ -490,7 +509,11 @@ def _review_prompt(focus: str, previous: list[str] | None = None,
             "3. Start the app and exercise it (HTTP requests; a browser if available): go "
             "through EVERY requirement and the main user flows, including wrong input, missing "
             "permissions and empty data. Stop the app afterwards.\n"
-            "4. Look for bugs, security problems, placeholders and broken steps.\n" +
+            "4. Look for bugs, security problems, placeholders and broken steps.\n"
+            "5. If it has a UI: take screenshots at desktop and phone width and look at them. "
+            "Broken layout, missing effects the user asked for, a generic template look when they "
+            "asked for more, invented facts, or a private phone number/address on a public site "
+            "are problems that must be fixed.\n" +
             ("These were reported before and should be fixed now — check each one again:\n" +
              "\n".join(f"- {i}" for i in previous) + "\n" if previous else "") +
             ("The user asked for these changes later; where they differ from the original "
