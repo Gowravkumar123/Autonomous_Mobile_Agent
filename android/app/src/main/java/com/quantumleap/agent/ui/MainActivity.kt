@@ -536,6 +536,11 @@ class MainActivity : AppCompatActivity() {
             background = if (mine) round(accent, 18) else round(panelC, 18, tone ?: line)
             if (mine) setTextColor(accentInk)
             setTextIsSelectable(true)
+            // A finished site's address opens with a tap.
+            if (!mine && android.text.util.Linkify.addLinks(this, android.text.util.Linkify.WEB_URLS)) {
+                setLinkTextColor(accent)
+                movementMethod = android.text.method.LinkMovementMethod.getInstance()
+            }
             maxWidth = (resources.displayMetrics.widthPixels * 0.82).toInt()
         }
         row.addView(t, LinearLayout.LayoutParams(-2, -2))
@@ -551,6 +556,49 @@ class MainActivity : AppCompatActivity() {
         messages.addView(t, lp())
         scrollDown()
     }
+
+    // ---- a long job on the PC (Claude Code building / deploying): one live card ----
+    private var jobText: TextView? = null
+    private var jobTitle: TextView? = null
+    private var jobLines = listOf<String>()
+    private var jobStart = 0L
+    private val jobTick = object : Runnable {
+        override fun run() {
+            val t = jobTitle ?: return
+            val min = (android.os.SystemClock.elapsedRealtime() - jobStart) / 60000
+            t.text = "Working on your PC" + if (min > 0) " · $min min" else ""
+            ui.postDelayed(this, 15000)
+        }
+    }
+
+    private fun progress(line: String) {
+        if (line.isBlank()) return
+        if (jobText == null) {
+            val c = card(accent)
+            jobTitle = text("Working on your PC", 14f, ink, bold = true).also { c.addView(it) }
+            jobText = text("", 13f, muted).also { c.addView(it, lp(top = 4)) }
+            messages.addView(c, lp(top = 6, bottom = 6))
+            jobLines = emptyList()
+            jobStart = android.os.SystemClock.elapsedRealtime()
+            ui.removeCallbacks(jobTick); ui.post(jobTick)
+            scrollDown()
+        }
+        val atEnd = !chatScroll.canScrollVertically(1)      // don't pull back someone reading above
+        jobLines = (jobLines + line).takeLast(5)
+        jobText?.text = jobLines.joinToString("\n") { "• " + if (it.length > 140) it.take(140) + "…" else it }
+        if (atEnd) scrollDown()
+    }
+
+    private fun endJob(state: String) {
+        val t = jobTitle ?: return
+        ui.removeCallbacks(jobTick)
+        t.text = when (state) { "FAILED" -> "Stopped with a problem"; "CANCELLED" -> "Stopped"; else -> "Finished on your PC" }
+        jobTitle = null; jobText = null
+    }
+
+    /** The user's own words: the server adds the attached documents' text after them. */
+    private fun ownWords(prompt: String) =
+        prompt.substringBefore("\n\nThe user attached ").trim()
 
     private fun scrollDown() = chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
 
@@ -646,16 +694,22 @@ class MainActivity : AppCompatActivity() {
 
     /** Follow a task in the chat; shows what Zoro understood when it differs from the words. */
     private fun adopt(id: String, shown: String?) {
+        endJob("")
         taskId = id; taskState = "RUNNING"; lastResult = ""
         shownTasks += id
         syncButtons(); refreshStatus()
         ZoroApi.task(this, id) { t ->
             ui.post {
                 if (t == null || id != taskId) return@post
-                val prompt = t.optString("prompt")
+                val prompt = ownWords(t.optString("prompt"))
                 if (shown == null && prompt.isNotBlank()) bubble("🎙 $prompt", mine = true)
                 else if (shown != null && prompt.isNotBlank() && prompt.trim() != shown.trim())
                     step("Understood: $prompt", italic = true)
+                // Opened in the middle of a long job: its latest steps, not an empty chat.
+                t.optJSONArray("progress")?.let { a ->
+                    if (jobText == null && t.optString("state") !in TERMINAL)
+                        for (i in 0 until a.length()) progress(a.optString(i))
+                }
                 applyState(t.optString("state"), t.optString("summary"), t.optString("error"))
             }
         }
@@ -676,6 +730,7 @@ class MainActivity : AppCompatActivity() {
         when (kind) {
             "state" -> applyState(detail, data.optString("summary"), data.optString("error"))
             "note" -> if (detail.isNotBlank() && !detail.startsWith("fast lane")) step("• $detail")
+            "progress" -> progress(detail)
             "tool" -> step("• " + prettyTool(detail))
             "action" -> step("▸ $detail")
             "approval" -> step("Approval needed: $detail", warn)
@@ -694,6 +749,7 @@ class MainActivity : AppCompatActivity() {
         taskState = state
         val isResult = state in TERMINAL || (state == "WAITING_FOR_USER" && summary.isNotBlank())
         if (isResult) {
+            endJob(state)
             val txt = clean(summary.ifBlank { error.ifBlank { state.lowercase() } })
             val key = "$taskId|$state|$txt"
             if (key != lastResult) {

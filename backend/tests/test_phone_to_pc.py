@@ -96,7 +96,105 @@ def desktop_side() -> None:
     check(asked == ["code.exe"], "at the PC, the usual permission prompt still appears")
 
 
+async def long_job_server() -> None:
+    """Claude Code on the PC for a phone's task: Stop on the phone must reach it."""
+    class PC(Dev):
+        def __init__(self):
+            super().__init__("desktop-me", "desktop")
+            self.req, self.end, self.fail = None, asyncio.Event(), 1
+
+        async def request(self, type_, timeout=60.0, **data):
+            self.req = (type_, timeout, data)
+            await self.end.wait()
+            return {"ok": False, "error": "stopped"}
+
+        async def push(self, type_, **data):
+            if self.fail:
+                self.fail -= 1
+                raise RuntimeError("link down")
+            await super().push(type_, **data)
+            self.end.set()
+    pc = PC()
+    c = AgentController.__new__(AgentController)
+    c.devices, c._task_designs, c._task_txn = Devices(pc), {}, {}
+    t = Task(prompt="build a site\n\nThe user attached 1 file(s). ATTACHED FILE cv.pdf — +91 99999",
+             owner="phone-me", device_id="desktop-me", executor="desktop")
+    job = asyncio.create_task(c._call_device_tool(t, "pc.claude", {"project": "x"}))
+    await asyncio.sleep(0.1)
+    d = pc.req[2]
+    check(d["task_id"] == t.id and d["prompt"] == "build a site" and pc.req[1] > 3600,
+          "the PC gets the task's id and the user's own words (not the document's text)")
+    check(not pc.pushed, "nothing is cancelled while it runs")
+    t.cancel_requested = True
+    res = await asyncio.wait_for(job, 8)
+    check(pc.pushed == [("tool_cancel", {"task_id": t.id})] and not res["ok"],
+          "Stop reaches the build on the PC (tried again when the link was down)")
+
+
+async def long_job_desktop() -> None:
+    from onepiece_desktop.engine import Engine
+    import tempfile
+
+    def engine():
+        e = Engine(home=Path(tempfile.mkdtemp()))
+        e.ui, e.sent, e.api = [], [], []
+
+        async def emit(ev):
+            e.ui.append(ev)
+
+        async def api(*a, **_k):
+            e.api.append(a)
+            return {}
+        e.emit, e._api = emit, api
+
+        class Ag:
+            async def send(self, m):
+                e.sent.append(m)
+        e.agent = Ag()
+        return e
+
+    e = engine()
+    cancelled = []
+    e.local_tools.cancel = lambda: cancelled.append(1)
+
+    async def build():
+        await e._tool_progress("Writing app/page.tsx")
+        await e._on_push({"type": "tool_cancel", "task_id": "other"})
+        assert not cancelled
+        await e._on_push({"type": "tool_cancel", "task_id": "T1"})
+        return {"ok": True, "text": "VERIFIED built"}
+    await e._run_job({"task_id": "T1", "prompt": "build a site"}, build)
+    check(e.ui[0]["type"] == "task" and e.ui[0]["prompt"] == "build a site" and
+          any(x.get("text") == "Writing app/page.tsx" for x in e.ui),
+          "a build started on the phone shows in the PC app with its steps")
+    check(e.sent == [{"type": "tool_progress", "task_id": "T1", "text": "Writing app/page.tsx"}],
+          "each step is sent on to the phone")
+    check(cancelled == [1], "a Stop for this task stops the build; one for another task doesn't")
+    check(e.ui[-1] == {"type": "task", "task_id": "T1", "state": "COMPLETED"} and not e._job,
+          "and it ends in the PC app")
+
+    async def deploy():
+        await e.stop_task()
+        return {"ok": False, "error": "stopped"}
+    n = len(e.ui)
+    await e._run_job({"task_id": "T1", "prompt": "build a site"}, deploy)
+    check("prompt" not in e.ui[n] and e.task_state == "FAILED" and len(cancelled) == 2 and not e.api,
+          "its deploy continues in the same place; Stop on the PC stops it")
+
+    e = engine()                                   # the user's own task is open in the app
+    e.task_id, e.task_state = "MINE", "RUNNING"
+
+    async def other():
+        await e._tool_progress("step")
+        return {"ok": True}
+    await e._run_job({"task_id": "T2", "prompt": "x"}, other)
+    check(not e.ui and e.task_id == "MINE" and e.sent[0]["task_id"] == "T2",
+          "another task's build doesn't replace the user's own; the phone still gets its steps")
+
+
 if __name__ == "__main__":
     asyncio.run(server_side())
     desktop_side()
+    asyncio.run(long_job_server())
+    asyncio.run(long_job_desktop())
     print(f"\nPHONE TO PC PASS  ({PASS} checks)")

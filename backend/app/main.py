@@ -232,6 +232,7 @@ def _task_view(task: Task, full: bool = False) -> dict:
         "pending_approval": task.pending_approval_reason or None,
     }
     if full:
+        view["progress"] = app.state.store.progress.get(task.id, [])
         view["history"] = task.history
         view["events"] = [e.model_dump() for e in task.events]
     return view
@@ -1047,6 +1048,13 @@ async def ws_device(socket: WebSocket, device_id: str):
                         await _ctl(task.id, "resolve_answer", facts=msg.get("facts", {}))
                 except HTTPException as e:
                     log.warning("could not deliver %s for %s: %s", mtype, task.id, e.detail)
+            elif mtype == "tool_progress":
+                # A long job on the PC (Claude Code) says what it's doing. Only for a task
+                # that runs on THIS device.
+                task = await _lookup(str(msg.get("task_id") or ""))
+                text = " ".join(str(msg.get("text") or "").split())[:300]
+                if task and text and task.device_id == device_id and task.state not in TERMINAL:
+                    app.state.store.publish_progress(task, text)
             else:
                 session.on_message(msg)   # correlate observe/act responses by rid
     except WebSocketDisconnect:

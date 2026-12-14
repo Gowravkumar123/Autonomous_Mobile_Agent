@@ -83,6 +83,37 @@ def main() -> None:
             r = c.post("/v1/tasks", headers=H, json={"prompt": "x", "target": "desktop",
                                                      "files": ["A" * 24]})
             check(r.status_code == 404, "an unknown/expired upload is refused")
+
+            # Progress of a long job: only from the PC the task runs on, live + when reopened.
+            from app.agent.state import Task
+            tk = app.state.store.create(Task(prompt="b", owner="phone-T", device_id="desktop-B",
+                                             executor="desktop"))
+
+            def token(did):
+                cd = c.post("/v1/devices/pair/start",
+                            headers={"Authorization": f"Bearer {admin}"}).json()["code"]
+                return c.post("/v1/devices/pair", json={"code": cd, "device_id": did}).json()["token"]
+            tb, tc = token("desktop-B"), token("desktop-C")
+            with c.websocket_connect("/ws/events", headers=H) as ev, \
+                    c.websocket_connect("/ws/device/desktop-C",
+                                        headers={"Authorization": f"Bearer {tc}"}) as wc, \
+                    c.websocket_connect("/ws/device/desktop-B",
+                                        headers={"Authorization": f"Bearer {tb}"}) as wb:
+                import time
+                wc.send_json({"type": "tool_progress", "task_id": tk.id, "text": "fake"})
+                time.sleep(0.3)
+                for i in range(7):
+                    wb.send_json({"type": "tool_progress", "task_id": tk.id, "text": f"step {i}"})
+                while True:
+                    e = ev.receive_json()
+                    if e["task_id"] == tk.id:
+                        break
+                check(e["kind"] == "progress" and e["detail"] == "step 0",
+                      "the phone gets the PC's steps live; another PC can't post to the task")
+                time.sleep(0.3)
+            v = c.get(f"/v1/tasks/{tk.id}", headers=H).json()
+            check(v["progress"] == [f"step {i}" for i in range(2, 7)],
+                  "opened later, the app gets the latest five")
         finally:
             app.state.devices._sessions.pop("desktop-test", None)
     print(f"\nFILES TO PC PASS  ({PASS} checks)")

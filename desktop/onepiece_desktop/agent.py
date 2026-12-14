@@ -49,6 +49,7 @@ class DesktopAgent:
         self.handoff_timeout_s = handoff_timeout_s
         self.resume_file = resume_file or (safety.stop_file.parent / "RESUME")
         self.on_push = on_push
+        self.on_job = None                # async (msg, run) -> payload: a long job with its task
         self.ws = None
         self.closed = False
         self.auth_rejected = False
@@ -139,7 +140,11 @@ class DesktopAgent:
                 else:
                     name = str(msg.get("name") or "")
                     self.safety.log({"event": "tool", "name": name})
-                    payload = await self.tools.call(name, dict(msg.get("args") or {}))
+                    args = dict(msg.get("args") or {})
+                    if msg.get("task_id") and self.on_job is not None:
+                        payload = await self.on_job(msg, lambda: self.tools.call(name, args))
+                    else:
+                        payload = await self.tools.call(name, args)
             else:
                 await self._push(msg)
                 return

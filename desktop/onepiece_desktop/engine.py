@@ -259,6 +259,8 @@ class Engine:
         self._voice_ws = None              # the window that owns that stream
         self.task_id = ""
         self.task_state = ""
+        self._job = ""                     # the task whose Claude Code job runs here now
+        self._elsewhere = ""               # … started on another device (the phone)
         self._perm_pending: dict[str, asyncio.Future] = {}
         self._perm_requests: dict[str, tuple[str, asyncio.Future]] = {}
         self._denied: set[str] = set()
@@ -392,6 +394,7 @@ class Engine:
                                   self.desktop, self.safety, on_push=self._on_push,
                                   gate=self._gate, on_screen=self._on_screen,
                                   tools=self.local_tools)
+        self.agent.on_job = self._run_job
         self._agent_task = asyncio.create_task(self._run_agent())
 
     async def _run_agent(self) -> None:
@@ -626,6 +629,7 @@ class Engine:
         # the first catch-up shows the result.
         state = t.get("state", "RUNNING")
         self.task_id, self.task_state = task_id, ("RUNNING" if state in TERMINAL else state)
+        self._elsewhere = ""
         if reset and self.desktop is not None:
             self.desktop.target_hwnd = 0         # start from the overview, not the foreground
             self.desktop.web_active = False
@@ -791,9 +795,44 @@ class Engine:
         return dst
 
     async def _tool_progress(self, text: str) -> None:
-        if self.task_id:
-            await self.emit({"type": "step", "task_id": self.task_id, "kind": "note",
+        job = self._job or self.task_id
+        if job and job == self.task_id:
+            await self.emit({"type": "step", "task_id": job, "kind": "note",
                              "text": text[:300]})
+        if self._job and self.agent is not None:
+            try:                           # the phone (or whoever started it) sees it too
+                await self.agent.send({"type": "tool_progress", "task_id": self._job,
+                                       "text": text[:300]})
+            except Exception as e:         # noqa: BLE001 — the link dropped; the job goes on
+                log.info("progress not sent: %s", e)
+
+    async def _run_job(self, msg: dict, run) -> dict:
+        """Claude Code building/deploying for a task. One started elsewhere (the phone) shows
+        in this window too: live, the user could not see where a build was running."""
+        tid = str(msg.get("task_id") or "")
+        if self._job:                      # LocalTools refuses a second job; keep the first's
+            return await run()
+        self._job = tid
+        if tid != self.task_id and (not self.task_id or self.task_state in TERMINAL):
+            self._elsewhere = tid
+            self.task_id, self.task_state = tid, "RUNNING"
+            await self.emit({"type": "task", "task_id": tid, "state": "RUNNING",
+                             "prompt": str(msg.get("prompt") or "A project for you"),
+                             "understood": "", "via": "elsewhere"})
+        elif tid == self._elsewhere == self.task_id:      # its next job: build, then deploy
+            self.task_state = "RUNNING"
+            await self.emit({"type": "task", "task_id": tid, "state": "RUNNING"})
+        res: dict = {"ok": False, "error": "stopped"}
+        try:
+            res = await run()
+            return res
+        finally:
+            self._job = ""
+            if tid == self._elsewhere == self.task_id:
+                self.task_state = "COMPLETED" if res.get("ok") else "FAILED"
+                await self.emit({"type": "step", "task_id": tid, "kind": "note",
+                                 "text": str(res.get("text") or res.get("error") or "")[:1500]})
+                await self.emit({"type": "task", "task_id": tid, "state": self.task_state})
 
     async def start_with_files(self, prompt: str, files: list[str]) -> None:
         """Attached requirement documents (PDF, Word, text): copy them into Zoro's inbox, put
@@ -846,6 +885,7 @@ class Engine:
             self.desktop.web_active = False
         r = await self._api("POST", "/v1/tasks", {"prompt": prompt, "executor": "desktop"})
         self.task_id, self.task_state = r["task_id"], r.get("state", "CREATED")
+        self._elsewhere = ""
         await self.emit({"type": "task", "task_id": self.task_id, "state": self.task_state,
                          "prompt": shown or prompt})
         if reason:
@@ -865,6 +905,8 @@ class Engine:
                 fut.set_result("deny")
         if not self.task_id or self.task_state in TERMINAL:
             return
+        if self.task_id == self._elsewhere:
+            return                              # the phone's task: its job ends and reports back
         try:
             await self._api("POST", f"/v1/tasks/{self.task_id}/cancel")
         except Exception as e:
@@ -959,7 +1001,10 @@ class Engine:
     # ------------------------------------------------------------------ #
     async def _on_push(self, msg: dict) -> None:
         t = msg.get("type")
-        if t == "approval_request":
+        if t == "tool_cancel":                  # Stop pressed on another device
+            if self._job and msg.get("task_id") == self._job:
+                self.local_tools.cancel()
+        elif t == "approval_request":
             await self.emit({"type": "approval_request", "task_id": msg.get("task_id"),
                              "approval_id": msg.get("approval_id"), "title": msg.get("title"),
                              "summary": msg.get("summary"), "reason": msg.get("reason"),

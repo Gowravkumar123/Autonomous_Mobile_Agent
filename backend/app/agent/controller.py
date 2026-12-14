@@ -396,9 +396,10 @@ class AgentController:
         if device is None:
             return {"ok": False, "error": "device not connected"}
         try:
-            # Claude Code builds a whole project (build + review + fixes): allow hours.
-            res = await device.request("tool", timeout=4 * 3600.0 if name in ("pc.claude", "pc.deploy")
-                                       else 200.0, name=name, args=args)
+            if name in ("pc.claude", "pc.deploy"):
+                res = await self._long_device_tool(task, device, name, args)
+            else:
+                res = await device.request("tool", timeout=200.0, name=name, args=args)
         except (RuntimeError, OSError, asyncio.TimeoutError) as e:
             return {"ok": False, "error": f"device tool failed ({type(e).__name__})"}
         res = res if isinstance(res, dict) else {"ok": False, "error": "bad reply"}
@@ -414,6 +415,30 @@ class AgentController:
             if tid:
                 txns[str(tid)] = str(args.get("design_id") or "")
         return res
+
+    async def _long_device_tool(self, task: Task, device, name: str, args: dict) -> dict:
+        """Claude Code builds a whole project (build + review + fixes): allow hours. The PC
+        gets the task's id and words, so it can show the work and report its progress; a
+        Stop from any device (the phone) must reach it — before this the build ran on."""
+        from .deploy_intent import own_words
+        call = asyncio.ensure_future(device.request(
+            "tool", timeout=4 * 3600.0, name=name, args=args, task_id=task.id,
+            prompt=own_words(task.prompt)[:500]))
+        told = False
+        try:
+            while True:
+                done, _ = await asyncio.wait({call}, timeout=1.0)
+                if done:
+                    return call.result()
+                if task.cancel_requested and not told:
+                    current = self.devices.get(task.device_id) or device
+                    try:
+                        await current.push("tool_cancel", task_id=task.id)
+                        told = True
+                    except (RuntimeError, OSError):
+                        pass                       # link down: try again in a second
+        finally:
+            call.cancel()
 
     @staticmethod
     def _control_call(cmd) -> tuple[str, dict]:
