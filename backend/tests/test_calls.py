@@ -50,6 +50,11 @@ def units() -> None:
         c = parse(t)
         check(c is None or c.kind != "call", f"not a call command: {t!r}")
     check(side_command("Okay. Answer the call.").kind == "call", "found mid-sentence")
+    heard = ["Zoro, lift the car.", "Zoro can you lift the guard?", "answer the cold",
+             "cut the car"]
+    check([parse(x).arg for x in heard] == ["answer:", "answer:", "answer:", "end:"]
+          and parse("stop the car") is None and parse("lift the box") is None,
+          "ringtone mishearings ('lift the car / guard', live) still answer the call")
 
 
 class FakePhone:

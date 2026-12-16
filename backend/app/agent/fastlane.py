@@ -132,10 +132,17 @@ _PC_WORDS = {"pc", "computer", "laptop", "desktop", "system", "windows"}
 
 # Phone calls (always on the phone, asked from either device). Arg = "<action>:<names>".
 _CALLWORD = r"(?:\s+(?:the|this|that|my|an?|incoming))*(?:\s+(?:phone|incoming|mobile))?\s+call"
+# Over a ringtone, speech-to-text hears "lift the call" as "lift the car / guard / cold"
+# (live). With an answer/hang-up verb these can only mean the call; if nothing is ringing
+# the phone just says so.
+_HEARD_CALL = (r"(?:\s+(?:the|this|that|my|a))*\s+(?:calls?|car|cars|cal|kal|caul|cold|coal|col|"
+               r"cole|cool|guard|card|cart|kar|carl|court|core|caller|kaal|gal)")
 _ANSWER = re.compile(rf"^(?:answer|lift|pick\s?up|attend|receive|accept|take)(?:{_CALLWORD}|"
+                     rf"{_HEARD_CALL}|"
                      r"(?:\s+(?:the|my))?\s+phone)$|^(?:pick|lift)\s+(?:it|the\s+(?:phone|call))\s+up$"
                      r"|^(?:pick\s?up|answer it|lift it)$", re.I)
 _END = re.compile(rf"^(?:end|hang\s?up|cut|disconnect|drop|stop|finish|reject|decline)(?:{_CALLWORD})$"
+                  rf"|^(?:end|hang\s?up|cut|disconnect|reject|decline){_HEARD_CALL}$"
                   r"|^hang\s?up(?:\s+(?:the\s+)?(?:phone|call))?$|^cut\s+it$", re.I)
 _MERGE = re.compile(r"^(?:merge|join)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:calls?|them)"
                     r"(?:\s+together)?$|^make\s+(?:it\s+)?a\s+conference(?:\s+call)?$", re.I)
