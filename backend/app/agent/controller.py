@@ -393,7 +393,7 @@ class AgentController:
         if device is not None:
             try:
                 payload = await device.request("tools", timeout=8.0 if desktop else 3.0)
-                allowed = ("canva.", "pc.", "camera.") if desktop else ("camera.", "app.")
+                allowed = ("canva.", "pc.", "camera.") if desktop else ("camera.", "app.", "phone.")
                 specs = [x for x in (payload or {}).get("tools") or []
                          if isinstance(x, dict) and str(x.get("name", "")).startswith(allowed)]
             except Exception as e:                       # noqa: BLE001
@@ -470,7 +470,59 @@ class AgentController:
             return "pc.media", {"action": cmd.arg}
         return "pc.tabs", {"action": "close_all"}
 
+    def _lock_target(self, task: Task, target: str):
+        """The device to lock: "pc" / "phone" as said (from either device), or "here" = the
+        one the user is talking to. Never guesses between several of a kind."""
+        here = self.devices.get(task.device_id) if task.device_id else None
+        kind = getattr(here, "kind", "") if here is not None else ""
+        if target == "here":
+            if kind in ("desktop", "phone"):
+                return here, ""
+            target = "pc" if task.owner.startswith("desktop-") else ""
+            if not target:
+                return None, "say which one to lock — your PC or your phone"
+        want, label = ("desktop", "PC") if target == "pc" else ("phone", "phone")
+        if kind == want:
+            return here, ""
+        if want == "desktop" and task.owner.startswith("desktop-"):
+            mine = self.devices.get(task.owner)
+            if mine is not None:
+                return mine, ""
+        found = self._sessions_of(want)
+        if len(found) == 1:
+            return found[0], ""
+        return None, (f"your {label} isn't connected to Zoro" if not found else
+                      f"several {label}s are connected — I won't guess which one to lock")
+
+    async def _lock(self, task: Task, target: str) -> dict:
+        """'Lock my PC / phone' by voice: the OS's own lock screen. Locking only — unlocking
+        always stays with the user's PIN / password / fingerprint."""
+        device, why = self._lock_target(task, target)
+        if device is None:
+            return {"ok": False, "error": why}
+        name = "pc.lock" if getattr(device, "kind", "") == "desktop" else "phone.lock"
+        try:
+            res = await device.request("tool", timeout=15.0, name=name, args={})
+        except (RuntimeError, OSError, asyncio.TimeoutError) as e:
+            return {"ok": False, "error": f"couldn't reach the device ({type(e).__name__})"}
+        res = res if isinstance(res, dict) else {"ok": False, "error": "bad reply"}
+        if not res.get("ok") and "unknown" in str(res.get("error") or "").lower():
+            res = {"ok": False, "error": "the Zoro app there is too old to lock — update it"}
+        audit(task.id, "tool_call", name, device=getattr(device, "device_id", ""),
+              ok=bool(res.get("ok")), error=str(res.get("error") or "")[:200])
+        label = f"call {name}({{}}) -> {'ok' if res.get('ok') else 'error'}"
+        task.history.append(label)
+        self.store.publish(task.id, "tool", label, ok=bool(res.get("ok")))
+        return res
+
     async def _side_command(self, task: Task, cmd, text: str) -> None:
+        if cmd.kind == "lock":
+            # Mid-task "lock my PC": lock it, leave the task alone.
+            res = await self._lock(task, cmd.arg)
+            task.log("note", f"you said mid-task: {text} -> lock {'ok' if res.get('ok') else 'error'}")
+            self.store.publish(task.id, "note",
+                               str(res.get("text") or res.get("error") or "")[:200])
+            return
         name, args = self._control_call(cmd)
         if name not in {x["name"] for x in await self._device_tools(task)}:
             # An older desktop without the instant tools: hand it to the task as before.
@@ -497,7 +549,8 @@ class AgentController:
         on_desktop = task.executor == "desktop" or task.device_id.startswith("desktop-")
         # A phone runs the camera fast lane too (its own camera); other device commands
         # are desktop-only.
-        if cmd.needs_device and not on_desktop and not (cmd.kind == "camera" and task.device_id):
+        if cmd.needs_device and not on_desktop and \
+                not (cmd.kind == "camera" and task.device_id) and cmd.kind != "lock":
             return False
         task.goal, task.skill = task.goal or task.prompt, task.skill or "generic"
         task.plan = {"weather": ["Get the weather with weather.current"],
@@ -507,6 +560,8 @@ class AgentController:
                      "chat": ["Answer directly"],
                      "volume": ["Set the volume (pc.volume)"], "media": ["Media key (pc.media)"],
                      "tabs": ["Close Zoro's tabs (pc.tabs)"],
+                     "lock": ["Lock the device (its own lock screen)"],
+                     "unlock": ["Explain that unlocking stays with the user"],
                      "deploy": ["Check the project, push it to GitHub and deploy it to "
                                 "Vercel (pc.deploy)"],
                      "camera": ["Countdown, then capture (camera.capture)"],
@@ -547,6 +602,21 @@ class AgentController:
         if cmd.kind == "weather":
             res = await tool("weather.current", {"location": cmd.arg})
             return finish(res.text) if res is not None and res.ok else hand_over("weather lookup failed")
+        if cmd.kind == "unlock":
+            return finish("I can't unlock your PC or phone — for your safety, unlocking needs "
+                          "your own PIN, password, fingerprint or face (Windows Hello). I can "
+                          "lock them for you though: just say \"lock my PC\" or \"lock my phone\".")
+        if cmd.kind == "lock":
+            # Ends here either way: never hand "lock my PC" to the full agent to improvise.
+            res = await self._lock(task, cmd.arg)
+            if res.get("ok"):
+                return finish(str(res.get("text") or "Locked."))
+            err = str(res.get("error") or "couldn't lock it")[:200]
+            task.reported_done = True
+            task.summary = f"[FAIL] I couldn't lock it: {err}"
+            task.set_state(TaskState.FAILED, err)
+            self._emit(task)
+            return True
         if cmd.kind == "chat":
             # A question about Zoro itself: a direct, friendly answer (no web search).
             from ..config import get_settings

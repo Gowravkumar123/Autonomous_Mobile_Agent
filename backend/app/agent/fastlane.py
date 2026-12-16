@@ -10,6 +10,7 @@ app) goes to the full agent unchanged — the fast lane never guesses.
   open <website / known site>   -> open the URL                         (desktop)
   open <configured app>         -> open_app                             (desktop)
   deploy [<project>]            -> pc.deploy: GitHub + Vercel           (desktop)
+  lock my pc / phone / screen   -> pc.lock / phone.lock (lock only)  (from either device)
 """
 from __future__ import annotations
 
@@ -117,7 +118,16 @@ _DESCRIBED = re.compile(
 # "play a song" names no song: play something popular rather than searching for "song".
 _GENERIC_PLAY = re.compile(r"^(?:a\s+|some\s+|any\s+|me\s+)*(?:song|songs|music|good song|"
                            r"nice song|good music|something)$", re.I)
-SIDE_KINDS = {"volume", "media", "tabs"}
+SIDE_KINDS = {"volume", "media", "tabs", "lock"}
+
+# "lock my PC", "lock the phone", "lock the screen", "lock my laptop screen", "lock it".
+# Locking only (Windows / Android lock screens): Zoro can't and won't unlock anything.
+_LOCK = re.compile(
+    r"^(?:lock|lockdown|lock down)(?:\s+(?:up|down))?(?:\s+(?:my|the|this|your))?"
+    r"(?:\s+(?P<what>pc|computer|laptop|desktop|system|windows|phone|mobile|cell ?phone|"
+    r"smartphone|android|device|screen|it))?(?:\s+(?:screen|now))?$", re.I)
+_PHONE_WORDS = {"phone", "mobile", "cellphone", "cell phone", "smartphone", "android"}
+_PC_WORDS = {"pc", "computer", "laptop", "desktop", "system", "windows"}
 
 # "take a photo in 5 seconds", "take a selfie", "record a 10 second video",
 # "click a picture with the back camera after ten seconds".
@@ -225,6 +235,14 @@ def _control(t: str) -> Optional["Command"]:
                        else "next", needs_device=True)
     if _TABS.match(t):
         return Command("tabs", "close_all", needs_device=True)
+    if re.match(r"^unlock\b", t, re.I) and len(t.split()) <= 5:
+        return Command("unlock", "", needs_device=False)
+    m = _LOCK.match(t)
+    if m:
+        what = (m["what"] or "").lower()
+        # No device named ("lock the screen", "lock it"): the one the user is talking to.
+        target = "phone" if what in _PHONE_WORDS else "pc" if what in _PC_WORDS else "here"
+        return Command("lock", target, needs_device=True)
     return None
 
 

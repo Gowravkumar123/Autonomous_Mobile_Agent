@@ -13,8 +13,8 @@ android {
         targetSdk = 34
         // Phones are ARM: skip the x86/MIPS copies of the speech engine (~20 MB smaller).
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
-        versionCode = 5
-        versionName = "0.3.2"
+        versionCode = 6
+        versionName = "0.3.3"
 
         // Points at the on-prem backend. The phone must be on a network that can
         // route to this IP. (Emulator-to-host would be 10.0.2.2 instead.)

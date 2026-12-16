@@ -130,11 +130,11 @@ class LocalTools:
             self._claude.cancel()
 
     async def list(self) -> list[dict]:
-        from .pccontrol import MEDIA_SPEC, VOLUME_SPEC
+        from .pccontrol import LOCK_SPEC, MEDIA_SPEC, VOLUME_SPEC
         from .pcrun import SPEC
         from .claudecode import SPEC as CLAUDE_SPEC
         from .deploy import SPEC as DEPLOY_SPEC
-        specs = [SPEC, CLAUDE_SPEC, DEPLOY_SPEC, VOLUME_SPEC, MEDIA_SPEC, TABS_SPEC] + ([CAMERA_SPEC] if self.camera else [])
+        specs = [SPEC, CLAUDE_SPEC, DEPLOY_SPEC, VOLUME_SPEC, MEDIA_SPEC, LOCK_SPEC, TABS_SPEC] + ([CAMERA_SPEC] if self.camera else [])
         try:
             specs += await self.canva.tools()
         except Exception as e:                       # noqa: BLE001 — never break the link
@@ -155,6 +155,9 @@ class LocalTools:
                 return await loop.run_in_executor(None, pccontrol.media, str(args.get("action")))
             return await loop.run_in_executor(None, lambda: pccontrol.volume(
                 str(args.get("action")), args.get("level"), args.get("step")))
+        if name == "pc.lock":
+            from . import pccontrol
+            return await asyncio.get_running_loop().run_in_executor(None, pccontrol.lock)
         if name == "pc.tabs":
             d = self.desktop() if self.desktop else None
             if d is None or d.web is None:

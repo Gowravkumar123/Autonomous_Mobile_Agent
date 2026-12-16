@@ -437,7 +437,102 @@ async def camera() -> None:
     check(not asked and t2.tool_results[-1]["ok"], "the user asked for a selfie -> no extra approval")
 
 
+class FakeLockable:
+    """A PC or phone that records lock requests (nothing real is locked)."""
+
+    def __init__(self, device_id: str, old: bool = False):
+        self.device_id = device_id
+        self.kind = "desktop" if device_id.startswith("desktop-") else "phone"
+        self.locked: list[str] = []
+        self.acts: list = []
+        self.old = old
+
+    async def request(self, type_, timeout=60.0, **data):
+        if type_ == "tool":
+            if self.old:
+                return {"ok": False, "error": f"unknown tool {data.get('name')}"}
+            self.locked.append(data.get("name"))
+            return {"ok": True, "text": "Locked your " +
+                    ("PC." if self.kind == "desktop" else "phone.")}
+        return {"screen": {"app_package": "x", "activity": "", "elements": []}}
+
+    async def push(self, *a, **k): ...
+    def on_message(self, m): ...
+    def fail_all(self, e): ...
+
+
+async def lock() -> None:
+    """'Zoro, lock my PC / phone' by voice: the OS lock screen on the right device, from
+    either device, mid-task too; never unlock, never a model call, never clicking."""
+    from app.agent.fastlane import parse, side_command
+    cases = {"Zoro, lock my PC": "pc", "lock the computer": "pc", "lock my laptop": "pc",
+             "Hey Zoro, can you lock my phone please": "phone", "lock the mobile": "phone",
+             "lock my phone screen": "phone", "lock the screen": "here", "lock it": "here",
+             "lock": "here", "lock my pc now": "pc"}
+    got = {t: (lambda c: (c.kind, c.arg) if c else None)(parse(t)) for t in cases}
+    check(got == {t: ("lock", v) for t, v in cases.items()}, f"lock commands parse ({got})")
+    for t in ("unlock my pc", "unlock my phone", "lock the door", "lock screen wallpaper",
+              "how do I lock my pc", "set a lock screen password"):
+        c = parse(t)
+        check(c is None or c.kind != "lock", f"not a lock command: {t!r}")
+    check(side_command("Play a song. Lock my PC.").kind == "lock", "lock found mid-sentence")
+    check(parse("unlock my phone").kind == "unlock" and parse("Zoro unlock my PC").kind == "unlock",
+          "'unlock' gets an honest answer, never an attempt")
+
+    c, _dev, calls, llm = await make()
+    pc, phone = FakeLockable("desktop-home"), FakeLockable("android-p1")
+    c.devices.add(pc)                                        # type: ignore[arg-type]
+    c.devices.add(phone)                                     # type: ignore[arg-type]
+    c.devices.remove("desktop-fl") if hasattr(c.devices, "remove") else None
+
+    async def run(prompt, device_id, owner):
+        t = Task(prompt=prompt, device_id=device_id, owner=owner)
+        c.store.create(t)
+        await asyncio.wait_for(c.run_task(t), 20)
+        return t
+    t = await run("Zoro, lock my PC", "android-p1", "android-p1")
+    check(t.state == TaskState.COMPLETED and pc.locked == ["pc.lock"] and not phone.locked
+          and "Locked your PC" in t.summary and not llm,
+          f"said to the phone: 'lock my PC' locks the PC ({t.state}, {t.summary})")
+    t = await run("lock my phone", "desktop-home", "desktop-home")
+    check(phone.locked == ["phone.lock"] and pc.locked == ["pc.lock"]
+          and t.state == TaskState.COMPLETED,
+          f"said to the PC: 'lock my phone' locks the phone ({t.summary})")
+    t = await run("unlock my PC", "android-p1", "android-p1")
+    check(t.state == TaskState.COMPLETED and "can't unlock" in t.summary and len(pc.locked) == 1
+          and not llm, f"'unlock my PC': explained, nothing touched ({t.summary})")
+    t = await run("lock the screen", "android-p1", "android-p1")
+    check(phone.locked == ["phone.lock", "phone.lock"] and len(pc.locked) == 1,
+          "'lock the screen' locks the device the user is talking to")
+
+    song = Task(prompt="play Roshni Roshni", executor="desktop", device_id="desktop-home",
+                owner="desktop-home")
+    song.set_state(TaskState.RUNNING)
+    c.store.create(song)
+    check(c.guide(song.id, "Lock my PC."), "mid-task lock accepted")
+    await asyncio.sleep(0.05)
+    check(pc.locked == ["pc.lock", "pc.lock"] and song.state == TaskState.RUNNING
+          and not c.take_guidance(song.id),
+          "mid-task: the PC locks and the running task is left alone")
+
+    old = FakeLockable("android-old", old=True)
+    c2, _d, _c, _l = await make()
+    c2.devices.add(old)                                      # type: ignore[arg-type]
+    t = Task(prompt="lock my phone", device_id="android-old", owner="android-old")
+    c2.store.create(t)
+    await asyncio.wait_for(c2.run_task(t), 20)
+    check(t.state == TaskState.FAILED and "too old" in t.summary and not old.acts,
+          f"an old app can't lock: honest failure, no improvising ({t.summary})")
+    c3, _d, _c, _l = await make()                  # only desktop-fl (no phone connected)
+    t = Task(prompt="lock my phone", device_id="desktop-fl", owner="desktop-fl")
+    c3.store.create(t)
+    await asyncio.wait_for(c3.run_task(t), 20)
+    check(t.state == TaskState.FAILED and "isn't connected" in t.summary,
+          f"no phone connected: says so ({t.summary})")
+
+
 async def main() -> None:
+    await lock()
     await camera()
     await instant_controls()
     canva_first_step()

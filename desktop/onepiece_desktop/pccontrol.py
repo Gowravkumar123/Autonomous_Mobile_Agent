@@ -3,6 +3,7 @@ Instant PC controls — the "Jarvis" basics that must never need code, approval 
 
   pc.volume  up / down / set N% / mute / unmute / get   (Windows Core Audio; media keys fallback)
   pc.media   play_pause / next / previous / stop        (the keyboard's media keys)
+  pc.lock    lock the PC (Windows' own lock screen; unlocking stays with the user)
 
 Live: "increase the volume" mid-song became approval cards for PowerShell that didn't work
 (and still said "ok") and then 7 blind taps at the taskbar from inside the browser.
@@ -35,6 +36,14 @@ MEDIA_SPEC = {
     "input_schema": {"type": "object", "properties": {
         "action": {"type": "string", "enum": ["play_pause", "next", "previous", "stop"]}},
         "required": ["action"], "additionalProperties": False},
+    "read_only": False,
+}
+
+LOCK_SPEC = {
+    "name": "pc.lock",
+    "description": "Lock this PC (the Windows lock screen), instantly. Only when the user "
+                   "asks to lock the PC/computer/laptop. Zoro can't unlock it.",
+    "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
     "read_only": False,
 }
 
@@ -154,3 +163,10 @@ def media(action: str) -> dict:
     _key(_VK[action])
     return {"ok": True, "text": {"play_pause": "Toggled play/pause.", "next": "Next track.",
                                  "previous": "Previous track.", "stop": "Stopped playback."}[action]}
+
+
+def lock() -> dict:
+    """Windows' own lock (like Win+L). Unlocking needs the user's PIN/password/Hello."""
+    if not ctypes.windll.user32.LockWorkStation():
+        return {"ok": False, "error": "Windows refused to lock the PC"}
+    return {"ok": True, "text": "Locked your PC."}
