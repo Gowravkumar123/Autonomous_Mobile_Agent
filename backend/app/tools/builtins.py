@@ -134,7 +134,26 @@ def _html_to_text(doc: str) -> tuple[str, str]:
     text = re.sub(r"[ \t\r\f\v]+", " ", text)
     lines = [ln.strip(" |") for ln in text.split("\n")]
     lines = [ln for ln in lines if ln]
-    return title, "\n".join(_drop_menus(lines))
+    return title, "\n".join(_label_tables(_drop_menus(lines)))
+
+
+def _label_tables(lines: list[str]) -> list[str]:
+    """Table rows get their column headers next to every value. Live: the header said
+    "Period Ended | 30 Sep 2026 | 31 Mar 2026 | …" and the answer still called the
+    six-month figures "FY 2026"; a labelled value can't be put in the wrong column."""
+    out, head = [], None
+    for ln in lines:
+        cells = [c.strip() for c in ln.split(" | ")] if " | " in ln else []
+        if len(cells) >= 3 and head and len(cells) == len(head):
+            out.append(f"{cells[0]}: " + "; ".join(f"{h} = {v}" for h, v in zip(head[1:], cells[1:])))
+            continue
+        # A header names columns (dates, years, periods): few or no plain amounts in it.
+        if len(cells) >= 3 and sum(bool(re.fullmatch(r"[\d,.\-–()%₹$ ]+", c)) for c in cells[1:]) == 0:
+            head = cells
+        elif not cells:
+            head = None
+        out.append(ln)
+    return out
 
 
 def _drop_menus(lines: list[str]) -> list[str]:

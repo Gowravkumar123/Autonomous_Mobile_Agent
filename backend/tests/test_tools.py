@@ -566,6 +566,21 @@ async def script_pages() -> None:
         srv.shutdown()
 
 
+def labelled_tables() -> None:
+    """Live: "Period Ended | 30 Sep 2026 | 31 Mar 2026" headed the table, and the answer still
+    called the six-month figures "FY 2026". Each value now carries its column."""
+    from app.tools.builtins import _html_to_text
+    _, text = _html_to_text(
+        "<html><body><main><p>" + "Company financials. " * 30 + "</p><table>"
+        "<tr><th>Period Ended</th><th>30 Sep 2026</th><th>31 Mar 2026</th></tr>"
+        "<tr><td>Total Income</td><td>646.36</td><td>1,048.40</td></tr>"
+        "<tr><td>Profit After Tax</td><td>75.54</td><td>101.57</td></tr></table>"
+        "<p>Amount in crore</p></main></body></html>")
+    check("Profit After Tax: 30 Sep 2026 = 75.54; 31 Mar 2026 = 101.57" in text
+          and "Total Income: 30 Sep 2026 = 646.36; 31 Mar 2026 = 1,048.40" in text,
+          "table values carry their column header (the period)")
+
+
 async def long_pages() -> None:
     """Live IPO tasks: the profit table sat past the first 1,500 characters of every page,
     a broker's PDF note came back as raw bytes, and a follow-up forgot the last answer."""
@@ -637,6 +652,7 @@ async def long_pages() -> None:
 
 async def main():
     page_extraction()
+    labelled_tables()
     await long_pages()
     await script_pages()
     await web_search_fallback()
