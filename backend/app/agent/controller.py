@@ -90,6 +90,12 @@ RESEARCH_ANSWER_SYSTEM = (
     "latest full financial year first. A ratio (debt-to-equity 0.71) is not a percentage.")
 
 
+# A message that refers back to the last answer.
+_FOLLOW_UP = re.compile(r"\b(?:i (?:don'?t|do not|can'?t|cannot) see|you (?:missed|forgot|didn'?t)|"
+                        r"what about|how about|and the|each|both of them|their|"
+                        r"those|them|it's|its|more (?:details?|info)|also (?:add|give|show|include)|"
+                        r"add (?:the|their)|missing|instead|earlier|above|previous|same)\b", re.I)
+
 # How much of a read page the agent keeps, and how much the final answer may read.
 PAGE_CHARS, ANSWER_CHARS = 12000, 48000
 _DETAIL = re.compile(r"\b(?:full|detail(?:ed|s)?|in[- ]depth|complete|everything|all sources|"
@@ -1085,11 +1091,14 @@ class AgentController:
         # Page reads carry the facts; search listings are mostly titles.
         notes.sort(key=lambda r: r.get("tool") != "web.fetch")
         parts, room, seen = [], ANSWER_CHARS, set()
-        earlier = self._earlier_answer(task)
+        earlier = self._earlier_answer(task) if _FOLLOW_UP.search(task.prompt or "") else ""
         if earlier:
             # A follow-up ("I don't see the profit details"): what the last answer already
             # found counts too (live: it had Silverton's profit; the follow-up said "unknown").
-            parts.append("[0] Zoro's earlier answer in this conversation:\n" + earlier[:3000])
+            # Only for a follow-up, and never over fresh pages — live, a repeated question
+            # copied the earlier answer's wrong FY figures over the page just read.
+            parts.append("[0] Zoro's EARLIER answer (may contain mistakes — where the notes "
+                         "below differ, the notes are right):\n" + earlier[:3000])
             room -= len(parts[0])
         for r in notes:
             key = _call_key(str(r.get("tool")), r.get("args") or {})

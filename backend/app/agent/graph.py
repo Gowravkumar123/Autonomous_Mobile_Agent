@@ -542,17 +542,22 @@ def build_react_graph(controller):
             from .controller import research_calls
             web = [r for r in task.tool_results
                    if r.get("ok") and str(r.get("tool", "")).startswith("web.")]
+            pages = {str((r.get("args") or {}).get("url")) for r in web if r.get("tool") == "web.fetch"}
+            pushed = any(e.kind == "note" and e.detail.startswith("research: read pages")
+                         for e in task.events)
+            if (research_calls(task) or _wants_info(task)) and web and len(pages) < 2 \
+                    and not pushed:
+                # Live: one search, then a full IPO "analysis" with every figure made up —
+                # search results are only titles. And one page read (an IPO tracker with no
+                # financials) answered "no figures disclosed". Read 2-3 sources first (once).
+                task.log("note", "research: read pages before answering")
+                return {"status": "run", "pending_validate": False, "next_feedback": (
+                    ("NOT DONE YET: you only have search-result titles, not facts. web.fetch "
+                     "the 2-3 most relevant result pages first, then answer.") if not pages else
+                    ("NOT DONE YET: you read only one page. web.fetch 1-2 more DIFFERENT "
+                     "sources from the results (another IPO / news / analysis site) so the "
+                     "answer has the full facts and figures, then answer."))}
             if research_calls(task) and web:
-                read = any(r.get("tool") == "web.fetch" for r in web)   # web = successful only
-                pushed = any(e.kind == "note" and e.detail.startswith("research: read pages")
-                             for e in task.events)
-                if not read and not pushed:
-                    # Live: one search, then a full IPO "analysis" with every figure made up
-                    # — search results are only titles. Read the pages first (once).
-                    task.log("note", "research: read pages before answering")
-                    return {"status": "run", "pending_validate": False, "next_feedback": (
-                        "NOT DONE YET: you only have search-result titles, not facts. "
-                        "web.fetch the 2-3 most relevant result pages first, then answer.")}
                 # Live: `done` said "I will now analyze the information…" (a promise), or
                 # invented figures (₹1,200 Cr issue, 1,000-share lot) no page contained.
                 # The notes-only writer sticks to what was actually fetched.
@@ -607,8 +612,10 @@ def build_react_graph(controller):
                     "news / analysis / IPO-tracker pages (not PDFs or official filings), then "
                     "web.fetch 2-3 of those result pages, then answer.")}
             # Live: 25 good searches/fetches, then "Unable to proceed". Research that has
-            # results answers from them instead of failing.
-            if research_calls(task) and await c.research_answer(task):
+            # results answers from them instead of failing — also after some clicking, if
+            # pages were read for an information request.
+            if (research_calls(task) or (read and _wants_info(task))) \
+                    and await c.research_answer(task):
                 return {"status": "done"}
             task.error = action.text or action.thought
             task.set_state(TaskState.FAILED, task.error or "agent could not proceed")

@@ -289,7 +289,8 @@ async def agent_tests():
     # Live: "research about Silverton IPO" clicked around a site, read the page with
     # web.fetch and said done -> the phone got the answer as "[UNVERIFIED]".
     asked.clear()
-    c, store = make([AgentAction(type=ActionType.DONE, text="IPO opens 16 Dec (from memory)")])
+    c, store = make([AgentAction(type=ActionType.DONE, text="IPO opens 16 Dec (from memory)"),
+                     AgentAction(type=ActionType.DONE, text="done")])
     c.llm.complete = fake_complete                           # type: ignore[assignment]
     task = Task(prompt="research about Silverton Industries IPO", executor="api", owner="admin",
                 goal="research the IPO", skill="generic")
@@ -300,6 +301,8 @@ async def agent_tests():
     check(t.state == TaskState.COMPLETED and t.summary.startswith("[OK]") and asked
           and "price band 68-72" in asked[0],
           "an information request answered from the pages it read is done, not 'unverified'")
+    check(any(e.detail.startswith("research: read pages") for e in t.events),
+          "one page read isn't enough: it's asked to read another source first (once)")
     c, store = make([AgentAction(type=ActionType.DONE, text="booked")])
     c.llm.complete = fake_complete                           # type: ignore[assignment]
     asked.clear()
@@ -646,6 +649,11 @@ async def long_pages() -> None:
           "the answer step reads the whole page, once")
     check("Silverton PAT Rs 101.57 crore" in c.llm.user and "full detail" in c.llm.user,
           "a follow-up sees the earlier answer, and asking for details allows a long answer")
+    again = c.store.create(Task(prompt="research about Silverton Industries IPO", owner="me"))
+    again.tool_results = t.tool_results
+    await c.research_answer(again)
+    check("Silverton PAT Rs 101.57 crore" not in c.llm.user,
+          "a fresh question (not a follow-up) doesn't get the earlier answer")
     other = c.store.create(Task(prompt="what's the weather", owner="someone-else"))
     check(c._earlier_answer(other) == "", "never another user's answer")
 
