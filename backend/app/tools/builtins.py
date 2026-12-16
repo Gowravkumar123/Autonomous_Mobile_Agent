@@ -27,6 +27,7 @@ import httpx
 from .base import ALLOW, ToolError, ToolResult, ToolSpec
 
 MAX_BYTES = 1_000_000
+MAX_PDF_BYTES = 15_000_000
 # Identify honestly (app/version + what it is). Wikimedia 403s browser-lookalike UAs —
 # that broke every Wikipedia fetch on the server. Override with TOOLS_USER_AGENT (e.g. to
 # add a contact URL/e-mail as Wikimedia's policy asks).
@@ -155,6 +156,23 @@ def _drop_menus(lines: list[str]) -> list[str]:
     return out
 
 
+def _pdf_text(raw: bytes) -> str:
+    try:
+        import io
+        from pypdf import PdfReader
+        r = PdfReader(io.BytesIO(raw))
+        pages = list(r.pages[:40])
+    except Exception as e:                                   # noqa: BLE001
+        raise ToolError(f"couldn't read the PDF ({type(e).__name__}) — use a different source")
+    out = []
+    for pg in pages:
+        try:                               # one unreadable page (a huge chart) mustn't sink the rest
+            out.append(pg.extract_text() or "")
+        except Exception:                                    # noqa: BLE001
+            continue
+    return "\n".join(out).strip()
+
+
 async def fetch_text(url: str, max_chars: int = 6000, allow_private: bool = False,
                      transport=None) -> tuple[str, str, str]:
     """GET with manual, re-validated redirects. Returns (final_url, title, text)."""
@@ -169,13 +187,20 @@ async def fetch_text(url: str, max_chars: int = 6000, allow_private: bool = Fals
                 if r.status_code >= 400:
                     raise ToolError(f"HTTP {r.status_code} from {url}")
                 chunks, size = [], 0
+                # Broker IPO notes are image-heavy PDFs (live: 8 MB): read those whole.
+                cap = MAX_PDF_BYTES if "pdf" in r.headers.get("content-type", "") else MAX_BYTES
                 async for chunk in r.aiter_bytes():
                     size += len(chunk)
-                    if size > MAX_BYTES:
+                    if size > cap:
                         break
                     chunks.append(chunk)
-                body = b"".join(chunks).decode(r.encoding or "utf-8", errors="replace")
+                raw = b"".join(chunks)
                 ctype = r.headers.get("content-type", "")
+            if "pdf" in ctype or raw[:5] == b"%PDF-":
+                # Live: a broker's IPO note came back as raw PDF bytes.
+                text = await asyncio.get_running_loop().run_in_executor(None, _pdf_text, raw)
+                return url, "", text[:max_chars]
+            body = raw.decode(r.encoding or "utf-8", errors="replace")
             if "html" in ctype or body.lstrip().startswith("<"):
                 # Off the event loop: parsing a big page must not stall other users.
                 title, text = await asyncio.get_running_loop().run_in_executor(
@@ -198,7 +223,7 @@ def _body(title: str, text: str) -> str:
 
 async def web_fetch(args: dict, *, allow_private: bool = False, render=None) -> ToolResult:
     t0 = time.monotonic()
-    max_chars = int(args.get("max_chars") or 6000)
+    max_chars = int(args.get("max_chars") or 12000)
     url, title, text = await fetch_text(args["url"], max_chars, allow_private)
     rendered = False
     thin = len(_body(title, text)) < 200

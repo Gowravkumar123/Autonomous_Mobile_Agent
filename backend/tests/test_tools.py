@@ -524,8 +524,78 @@ async def script_pages() -> None:
         srv.shutdown()
 
 
+async def long_pages() -> None:
+    """Live IPO tasks: the profit table sat past the first 1,500 characters of every page,
+    a broker's PDF note came back as raw bytes, and a follow-up forgot the last answer."""
+    import io
+    import httpx
+    from app.tools import builtins as b
+    from app.agent.controller import AgentController
+    from app.agent.state import TaskState
+    from app.store import TaskStore
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    w = PdfWriter()
+    page = w.add_blank_page(300, 300)
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"),
+                             NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica")})
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject(
+        {NameObject("/F1"): w._add_object(font)})})
+    body = DecodedStreamObject()
+    body.set_data(b"BT /F1 12 Tf 20 200 Td (PAT FY26 1015.67 INR mn) Tj ET")
+    page[NameObject("/Contents")] = w._add_object(body)
+    pdf = io.BytesIO()
+    w.write(pdf)
+    padding = "Company overview. " * 200
+
+    def handler(req):
+        if req.url.path.endswith(".pdf"):
+            return httpx.Response(200, content=pdf.getvalue(),
+                                  headers={"content-type": "application/pdf"})
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=(
+            f"<html><title>IPO</title><body><p>{padding}</p>"
+            "<p>Profit After Tax (PAT) 5,345.07 million</p></body></html>"))
+    real_guard = b._assert_public
+
+    async def ok_guard(*_a, **_k):
+        return None
+    b._assert_public = ok_guard
+    try:
+        _, _, text = await b.fetch_text("https://x.test/note.pdf",
+                                        transport=httpx.MockTransport(handler))
+        check("PAT FY26 1015.67" in text, "a PDF is read as text, not raw bytes")
+        _, _, text = await b.fetch_text("https://x.test/ipo", 12000,
+                                        transport=httpx.MockTransport(handler))
+        check(len(padding) > 3000 and "5,345.07" in text, "a long page keeps its later facts")
+    finally:
+        b._assert_public = real_guard
+
+    class LLM:
+        async def complete(self, system, user, **_k):
+            self.user = user
+            return "answer"
+    c = AgentController.__new__(AgentController)
+    c.store, c.llm = TaskStore(), LLM()
+    prev = c.store.create(Task(prompt="analyse the IPOs", owner="me"))
+    prev.summary, prev.state = "[OK] Silverton PAT Rs 101.57 crore", TaskState.COMPLETED
+    prev.created_at -= 60
+    t = c.store.create(Task(prompt="I don't see the profit details of each one", owner="me"))
+    late = "x" * 5000 + " Profit After Tax 5,345.07"
+    t.tool_results = [{"tool": "web.fetch", "args": {"url": "u"}, "ok": True, "text": late}] * 2
+    check(await c.research_answer(t), "answered")
+    check("5,345.07" in c.llm.user and c.llm.user.count("Profit After Tax") == 1,
+          "the answer step reads the whole page, once")
+    check("Silverton PAT Rs 101.57 crore" in c.llm.user and "full detail" in c.llm.user,
+          "a follow-up sees the earlier answer, and asking for details allows a long answer")
+    other = c.store.create(Task(prompt="what's the weather", owner="someone-else"))
+    check(c._earlier_answer(other) == "", "never another user's answer")
+
+
 async def main():
     page_extraction()
+    await long_pages()
     await script_pages()
     await web_search_fallback()
     port = free_port()
