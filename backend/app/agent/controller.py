@@ -84,7 +84,10 @@ RESEARCH_ANSWER_SYSTEM = (
     "aloud: short lines or '-' bullets, NO tables or markdown headings; under ~250 words "
     "unless told otherwise below. Quote every figure exactly as the notes give it, with the notes' unit — never convert "
     "between million / lakh / crore yourself (10 million = 1 crore; a slip is a 10x error); "
-    "an offer for sale (OFS) sells existing shares and does NOT dilute — only a fresh issue does.")
+    "an offer for sale (OFS) sells existing shares and does NOT dilute — only a fresh issue does. "
+    "Name the period of every financial figure as its table column says: the first column is "
+    "often a part-year (e.g. six months to 30 Sep) — never call that the full year; give the "
+    "latest full financial year first. A ratio (debt-to-equity 0.71) is not a percentage.")
 
 
 # How much of a read page the agent keeps, and how much the final answer may read.
