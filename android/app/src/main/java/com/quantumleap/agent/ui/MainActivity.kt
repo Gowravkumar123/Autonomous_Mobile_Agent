@@ -629,7 +629,8 @@ class MainActivity : AppCompatActivity() {
         val atEnd = !chatScroll.canScrollVertically(1)      // don't pull back someone reading above
         ensureTrack()
         data?.optJSONObject("track")?.let { track(it) }
-        trackLines = (trackLines + line).takeLast(4)
+        if (trackLines.lastOrNull() == line) return
+        trackLines = (trackLines + line).takeLast(5)
         trackText?.apply {
             visibility = View.VISIBLE
             text = trackLines.joinToString("\n") { "• " + if (it.length > 140) it.take(140) + "…" else it }
@@ -781,13 +782,29 @@ class MainActivity : AppCompatActivity() {
         }
         when (kind) {
             "state" -> applyState(detail, data.optString("summary"), data.optString("error"))
-            "note" -> if (detail.isNotBlank() && !detail.startsWith("fast lane")) step("• $detail")
+            // What it's doing, in words, inside the task's card (the reason, not "tap").
+            "note" -> if (detail.isNotBlank() && !INTERNAL.containsMatchIn(detail)) progress(detail)
             "progress" -> progress(detail, data)
             "track" -> track(data)
-            "tool" -> step("• " + prettyTool(detail))
-            "action" -> step("▸ $detail")
+            "tool" -> progress(prettyTool(detail))
+            "action" -> progress(doing(data.optString("type"), data.optString("thought"), detail))
             "approval" -> step("Approval needed: $detail", warn)
             "ask_user" -> bubble(detail.replace(" | ", "\n"), mine = false, tone = accent)
+        }
+    }
+
+    private fun doing(type: String, thought: String, label: String): String {
+        val verb = when (type) {
+            "tap", "tap_xy" -> "Click"; "double_tap" -> "Double-click"; "type" -> "Type"
+            "enter" -> "Enter"; "scroll", "swipe" -> "Scroll"; "open_app" -> "Open"; "back" -> "Back"
+            "wait" -> "Wait"; "call_tool" -> "Look up"; "done" -> "Finishing"; "" -> ""
+            else -> type.replace('_', ' ').replaceFirstChar { it.uppercase() }
+        }
+        val why = thought.trim().split(Regex("(?<=[.!?])\\s")).first().take(150)
+        return when {
+            verb.isEmpty() -> label
+            why.isNotEmpty() -> "$verb: $why"
+            else -> "$verb: ${label.substringAfter(' ', label).take(120)}"
         }
     }
 
@@ -815,7 +832,9 @@ class MainActivity : AppCompatActivity() {
         syncButtons(); refreshStatus()
     }
 
-    private fun clean(s: String) = s.replace(Regex("""^\s*\[(OK|FAIL|FAILED|PARTIAL|DONE)]\s*"""), "")
+    private fun clean(s: String) =
+        s.replace(Regex("""^\s*\[(OK|FAIL|FAILED|PARTIAL|DONE)]\s*"""), "")
+            .replace(Regex("""^\s*\[UNVERIFIED]\s*"""), "Not confirmed yet — please check:\n")
 
     private fun stopAll() {
         ZoroApi.stop(this) { ok -> ui.post { if (!ok) toast("Couldn't reach the server") } }
@@ -1109,5 +1128,8 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private val TERMINAL = setOf("COMPLETED", "FAILED", "CANCELLED")
+        // Bookkeeping notes the user doesn't need to read.
+        private val INTERNAL = Regex("^(fast lane|OCR|validate|intent analyzed|plan created|executor:|" +
+            "research: guide|no screenshot|learned a playbook|user feedback|software lane|scroll had)", RegexOption.IGNORE_CASE)
     }
 }

@@ -1610,7 +1610,9 @@ class AgentController:
         if err:
             label += f" -> REFUSED: {err}"
         task.history.append(label)
-        self.store.publish(task.id, "action", label, risk=action.risk_level)
+        # The reason travels with the step: the phone showed only "tap", "open_app".
+        self.store.publish(task.id, "action", label, risk=action.risk_level,
+                           type=action.type.value, thought=(action.thought or "")[:240])
         audit(task.id, "action", label, type=action.type.value, ref=action.ref)
 
     async def _approval_pause(self, task: Task, device: DeviceSession, decision,

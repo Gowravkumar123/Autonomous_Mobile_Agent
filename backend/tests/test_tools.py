@@ -286,6 +286,30 @@ async def agent_tests():
     check(t.state == TaskState.COMPLETED and len(asked) == 1,
           "research stuck in a loop answers from its notes (no 'check the screen' question)")
 
+    # Live: "research about Silverton IPO" clicked around a site, read the page with
+    # web.fetch and said done -> the phone got the answer as "[UNVERIFIED]".
+    asked.clear()
+    c, store = make([AgentAction(type=ActionType.DONE, text="IPO opens 16 Dec (from memory)")])
+    c.llm.complete = fake_complete                           # type: ignore[assignment]
+    task = Task(prompt="research about Silverton Industries IPO", executor="api", owner="admin",
+                goal="research the IPO", skill="generic")
+    task.history = ["tap #9 'search'", "type 'Sillverton Industries IPO'"]
+    task.tool_results = [{"tool": "web.fetch", "args": {"url": "https://ipo4u.in/x"}, "ok": True,
+                          "text": "Sillverton Industries IPO opens 16 Dec 2026, price band 68-72"}]
+    t = await run(c, store, task)
+    check(t.state == TaskState.COMPLETED and t.summary.startswith("[OK]") and asked
+          and "price band 68-72" in asked[0],
+          "an information request answered from the pages it read is done, not 'unverified'")
+    c, store = make([AgentAction(type=ActionType.DONE, text="booked")])
+    c.llm.complete = fake_complete                           # type: ignore[assignment]
+    asked.clear()
+    task = Task(prompt="book the IPO application for me", executor="api", owner="admin",
+                goal="apply", skill="generic")
+    task.history = ["tap #9 'apply'"]
+    task.tool_results = [{"tool": "web.fetch", "args": {"url": "u"}, "ok": True, "text": "x" * 300}]
+    t = await run(c, store, task)
+    check(not asked, "doing something (book/apply) isn't turned into a research answer")
+
     # 6. pre-authorized: risk-3 write runs without asking; risk-4 payment still asks
     c, store = make([tool("local.create_note", title="pre", body="auth"),
                      tool("local.pay_invoice", invoice_id="INV1", amount=500),

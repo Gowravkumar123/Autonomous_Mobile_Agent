@@ -558,6 +558,15 @@ def build_react_graph(controller):
                 # The notes-only writer sticks to what was actually fetched.
                 if await c.research_answer(task):
                     return {"status": "done"}
+            elif _wants_info(task) and any(r.get("ok") and r.get("tool") == "web.fetch"
+                                           for r in task.tool_results):
+                # Live ("research about Silverton IPO"): it clicked around a site, then read
+                # the page with web.fetch and said done — the screen couldn't confirm it, so
+                # a sourced answer reached the phone as "[UNVERIFIED]". The pages it read are
+                # the evidence: write the answer from them.
+                if await c.research_answer(task):
+                    task.log("note", "answered from the pages read")
+                    return {"status": "done"}
             task.reported_done = True
             if task.executor == "api":
                 # Verified only by a real runtime result: at least one successful tool call.
@@ -820,3 +829,15 @@ class _ReActDriver:
                 break
             node = self._edges[node]
         return state
+
+
+# A request for information (not something to do in an app).
+_INFO = re.compile(r"\b(?:research|analy[sz]e|analysis|details?|what|which|who|when|how much|how many|"
+                   r"tell me|find out|explain|compare|summar\w*|review|price|news|ipo|gmp|report)\b", re.I)
+_DO = re.compile(r"\b(?:book|buy|order|pay|send|post|upload|download|install|create|make|edit|"
+                 r"delete|play|call|message|apply for|sign up|subscribe)\b", re.I)
+
+
+def _wants_info(task) -> bool:
+    words = f"{task.prompt or ''} {task.goal or ''}"
+    return bool(_INFO.search(words)) and not _DO.search(task.prompt or "")
