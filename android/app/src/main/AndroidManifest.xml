@@ -10,6 +10,12 @@
     <!-- Only for "take a photo / record a video" requests, with a visible preview + countdown. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <!-- Only for "answer the call / call Roshan / add Roshan to the call" requests. -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <!-- Lets us resolve the speech recognizer / TTS on Android 11+. -->
     <queries>
@@ -30,6 +36,12 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.Material3.DayNight">
+
+        <activity
+            android:name=".ui.PermissionRequestActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:exported="false" />
 
         <activity
             android:name=".ui.MainActivity"

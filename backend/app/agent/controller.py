@@ -393,7 +393,7 @@ class AgentController:
         if device is not None:
             try:
                 payload = await device.request("tools", timeout=8.0 if desktop else 3.0)
-                allowed = ("canva.", "pc.", "camera.") if desktop else ("camera.", "app.", "phone.")
+                allowed = ("canva.", "pc.", "camera.") if desktop else ("camera.", "app.", "phone.lock")
                 specs = [x for x in (payload or {}).get("tools") or []
                          if isinstance(x, dict) and str(x.get("name", "")).startswith(allowed)]
             except Exception as e:                       # noqa: BLE001
@@ -669,7 +669,65 @@ class AgentController:
         err = str(res.get("error") or "Gmail didn't send it")[:300]
         return end(TaskState.FAILED, f"[FAIL] The email wasn't sent: {err}\n\n{draft}")
 
+    async def _phone_call(self, task: Task, arg: str, ask=None) -> dict:
+        """'answer the call' / 'hang up' / 'call Roshan' / 'add Roshan (and Kiran) to the
+        call' / 'merge the calls' -> phone.call on the user's phone (contacts are looked up
+        there; numbers never come to the server). {"ok", "text"|"error", "not_in_call"}."""
+        action, _, who = arg.partition(":")
+        maybe = action.endswith("?")
+        action = action.rstrip("?")
+        device, why = self._lock_target(task, "phone", "call from")
+        if device is None:
+            return {"ok": False, "error": why}
+        names = [n for n in who.split("|") if n] or [""]
+        texts: list[str] = []
+        for i, name in enumerate(names):
+            args = {"action": action}
+            if name:
+                args["name"] = name
+            if maybe and i == 0:
+                args["only_in_call"] = True
+            for _ in range(2):
+                try:
+                    res = await device.request("tool", timeout=100.0, name="phone.call", args=args)
+                except (RuntimeError, OSError, asyncio.TimeoutError) as e:
+                    res = {"ok": False, "error": f"couldn't reach your phone ({type(e).__name__})"}
+                res = res if isinstance(res, dict) else {"ok": False, "error": "bad reply"}
+                choices = res.get("choices") or []
+                if res.get("ok") or not choices or ask is None:
+                    break
+                pick = await ask(str(res.get("error") or "Which one?"), [str(c) for c in choices])
+                if not pick:
+                    return {"ok": False, "error": "cancelled"}
+                args["name"] = pick                 # "which Roshan?" -> the one they chose
+            err = str(res.get("error") or "")
+            if not res.get("ok") and "unknown tool" in err.lower():
+                res = {"ok": False, "error": "the Zoro app on your phone is too old for calls — update it"}
+            ok = bool(res.get("ok"))
+            label = f"call phone.call({json.dumps({'action': action})}) -> {'ok' if ok else 'error'}"
+            task.history.append(label)
+            self.store.publish(task.id, "tool", label, ok=ok)
+            audit(task.id, "tool_call", "phone.call", action=action, ok=ok, error=err[:200])
+            if err == "not_in_call":
+                return {"ok": False, "not_in_call": True, "error": "you're not on a call"}
+            if not ok:
+                done = " ".join(texts)
+                return {"ok": False, "error": (done + " " if done else "") + (err or "the call failed")}
+            texts.append(str(res.get("text") or "Done."))
+        return {"ok": True, "text": " ".join(texts)}
+
     async def _side_command(self, task: Task, cmd, text: str) -> None:
+        if cmd.kind == "call":
+            res = await self._phone_call(task, cmd.arg)
+            if res.get("not_in_call"):
+                # Bare "add sugar" while not on a call: it was an instruction for the task.
+                self._guidance.setdefault(task.id, []).append(text)
+                task.facts["user_guidance"] = text
+                self.store.publish(task.id, "note", f"got it: {text}")
+                return
+            task.log("note", f"you said mid-task: {text} -> call {'ok' if res.get('ok') else 'error'}")
+            self.store.publish(task.id, "note", str(res.get("text") or res.get("error") or "")[:200])
+            return
         if cmd.kind == "lock":
             # Mid-task "lock my PC": lock it, leave the task alone.
             res = await self._lock(task, cmd.arg)
@@ -704,7 +762,7 @@ class AgentController:
         # A phone runs the camera fast lane too (its own camera); other device commands
         # are desktop-only.
         if cmd.needs_device and not on_desktop and \
-                not (cmd.kind == "camera" and task.device_id) and cmd.kind != "lock":
+                not (cmd.kind == "camera" and task.device_id) and cmd.kind not in ("lock", "call"):
             return False
         task.goal, task.skill = task.goal or task.prompt, task.skill or "generic"
         task.plan = {"weather": ["Get the weather with weather.current"],
@@ -715,6 +773,7 @@ class AgentController:
                      "volume": ["Set the volume (pc.volume)"], "media": ["Media key (pc.media)"],
                      "tabs": ["Close Zoro's tabs (pc.tabs)"],
                      "lock": ["Lock the device (its own lock screen)"],
+                     "call": ["Do it on your phone (phone.call)"],
                      "unlock": ["Explain that unlocking stays with the user"],
                      "deploy": ["Check the project, push it to GitHub and deploy it to "
                                 "Vercel (pc.deploy)"],
@@ -756,6 +815,29 @@ class AgentController:
         if cmd.kind == "weather":
             res = await tool("weather.current", {"location": cmd.arg})
             return finish(res.text) if res is not None and res.ok else hand_over("weather lookup failed")
+        if cmd.kind == "call":
+            async def pick(question: str, options: list[str]) -> str:
+                facts = await self._ask_user(task, [question], [options])
+                task.set_state(TaskState.RUNNING)
+                return "" if task.cancel_requested else \
+                    str((facts or {}).get("clarification_answer") or "").strip()
+            res = await self._phone_call(task, cmd.arg, ask=pick)
+            if res.get("not_in_call"):
+                return hand_over("not on a call — 'add …' meant something else")
+            if res.get("ok"):
+                return finish(str(res.get("text") or "Done."))
+            if res.get("error") == "cancelled" or task.cancel_requested:
+                task.reported_done = True
+                task.summary = "Okay — cancelled."
+                task.set_state(TaskState.CANCELLED, "cancelled by the user")
+                self._emit(task)
+                return True
+            err = str(res.get("error") or "the call failed")[:300]
+            task.reported_done = True
+            task.summary = f"[FAIL] {err[0].upper() + err[1:]}"
+            task.set_state(TaskState.FAILED, err[:200])
+            self._emit(task)
+            return True
         if cmd.kind == "unlock":
             return finish("I can't unlock your PC or phone — for your safety, unlocking needs "
                           "your own PIN, password, fingerprint or face (Windows Hello). I can "

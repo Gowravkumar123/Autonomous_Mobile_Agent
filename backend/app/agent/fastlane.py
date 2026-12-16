@@ -11,6 +11,7 @@ app) goes to the full agent unchanged — the fast lane never guesses.
   open <configured app>         -> open_app                             (desktop)
   deploy [<project>]            -> pc.deploy: GitHub + Vercel           (desktop)
   lock my pc / phone / screen   -> pc.lock / phone.lock (lock only)  (from either device)
+  answer / end the call, call X, add X to the call, merge -> phone.call (the phone)
 """
 from __future__ import annotations
 
@@ -118,7 +119,7 @@ _DESCRIBED = re.compile(
 # "play a song" names no song: play something popular rather than searching for "song".
 _GENERIC_PLAY = re.compile(r"^(?:a\s+|some\s+|any\s+|me\s+)*(?:song|songs|music|good song|"
                            r"nice song|good music|something)$", re.I)
-SIDE_KINDS = {"volume", "media", "tabs", "lock"}
+SIDE_KINDS = {"volume", "media", "tabs", "lock", "call"}
 
 # "lock my PC", "lock the phone", "lock the screen", "lock my laptop screen", "lock it".
 # Locking only (Windows / Android lock screens): Zoro can't and won't unlock anything.
@@ -128,6 +129,54 @@ _LOCK = re.compile(
     r"smartphone|android|device|screen|it))?(?:\s+(?:screen|now))?$", re.I)
 _PHONE_WORDS = {"phone", "mobile", "cellphone", "cell phone", "smartphone", "android"}
 _PC_WORDS = {"pc", "computer", "laptop", "desktop", "system", "windows"}
+
+# Phone calls (always on the phone, asked from either device). Arg = "<action>:<names>".
+_CALLWORD = r"(?:\s+(?:the|this|that|my|an?|incoming))*(?:\s+(?:phone|incoming|mobile))?\s+call"
+_ANSWER = re.compile(rf"^(?:answer|lift|pick\s?up|attend|receive|accept|take)(?:{_CALLWORD}|"
+                     r"(?:\s+(?:the|my))?\s+phone)$|^(?:pick|lift)\s+(?:it|the\s+(?:phone|call))\s+up$"
+                     r"|^(?:pick\s?up|answer it|lift it)$", re.I)
+_END = re.compile(rf"^(?:end|hang\s?up|cut|disconnect|drop|stop|finish|reject|decline)(?:{_CALLWORD})$"
+                  r"|^hang\s?up(?:\s+(?:the\s+)?(?:phone|call))?$|^cut\s+it$", re.I)
+_MERGE = re.compile(r"^(?:merge|join)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:calls?|them)"
+                    r"(?:\s+together)?$|^make\s+(?:it\s+)?a\s+conference(?:\s+call)?$", re.I)
+_ADD = re.compile(r"^(?P<verb>add|conference\s+in|conference|bring\s+in|loop\s+in|include|merge)\s+"
+                  r"(?:in\s+)?(?P<who>[\w .'+-]{2,60}?)"
+                  r"(?P<ctx>\s+(?:to|into|in|on|in\s?to)\s+(?:the\s+|this\s+|my\s+)?(?:call|conference"
+                  r"(?:\s+call)?|line))?$", re.I)
+_DIAL = re.compile(r"^(?:call|dial|ring|phone|video call|make\s+a\s+(?:phone\s+)?call\s+to|"
+                   r"place\s+a\s+call\s+to)\s+(?P<who>[\w .'+-]{2,40}?)"
+                   r"(?:\s+(?:on\s+(?:his|her|their|the)\s+)?(?:mobile|phone|cell|number))?$"
+                   r"|^give\s+(?P<who2>[\w .'+-]{2,40}?)\s+a\s+(?:call|ring)$", re.I)
+_NOT_WHO = re.compile(r"^(?:me|it|him|her|them|back|that|this|those|someone|somebody|anyone|"
+                      r"an?\s|the\s|function|api|method|meeting|quits|off)\b", re.I)
+
+
+def _names(who: str) -> list[str]:
+    parts = re.split(r"\s*(?:,|\band\b|&)\s*", who.strip(" .,"))
+    return [p.strip(" .") for p in parts if p.strip(" .")][:4]
+
+
+def _call(t: str) -> Optional["Command"]:
+    if _ANSWER.match(t):
+        return Command("call", "answer:", needs_device=True)
+    if _END.match(t):
+        return Command("call", "end:", needs_device=True)
+    if _MERGE.match(t):
+        return Command("call", "merge:", needs_device=True)
+    m = _ADD.match(t)
+    if m and not _NOT_WHO.match(m["who"]) and not re.search(r"\b(?:to|into)\s+(?:my|the)\s+"
+                                                            r"(?!call|conference|line)\w+", t, re.I):
+        sure = bool(m["ctx"]) or not m["verb"].lower().startswith("add")
+        names = _names(m["who"])
+        if names and (sure or len(names[0].split()) <= 3):
+            # Bare "add Roshan": only while on a call (else it's some other request).
+            return Command("call", ("add:" if sure else "add?:") + "|".join(names), needs_device=True)
+    m = _DIAL.match(t)
+    if m:
+        who = (m["who"] or m["who2"] or "").strip()
+        if who and not _NOT_WHO.match(who) and len(who.split()) <= 4:
+            return Command("call", "call:" + who, needs_device=True)
+    return None
 
 # "take a photo in 5 seconds", "take a selfie", "record a 10 second video",
 # "click a picture with the back camera after ten seconds".
@@ -237,6 +286,9 @@ def _control(t: str) -> Optional["Command"]:
         return Command("tabs", "close_all", needs_device=True)
     if re.match(r"^unlock\b", t, re.I) and len(t.split()) <= 5:
         return Command("unlock", "", needs_device=False)
+    c = _call(t)
+    if c is not None:
+        return c
     m = _LOCK.match(t)
     if m:
         what = (m["what"] or "").lower()
