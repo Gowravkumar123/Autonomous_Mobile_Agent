@@ -543,7 +543,7 @@ def build_react_graph(controller):
             web = [r for r in task.tool_results
                    if r.get("ok") and str(r.get("tool", "")).startswith("web.")]
             if research_calls(task) and web:
-                read = any(r.get("tool") == "web.fetch" for r in web)
+                read = any(r.get("tool") == "web.fetch" for r in web)   # web = successful only
                 pushed = any(e.kind == "note" and e.detail.startswith("research: read pages")
                              for e in task.events)
                 if not read and not pushed:
@@ -595,6 +595,17 @@ def build_react_graph(controller):
             return {"status": "done" if verified else "waiting"}
         if action.type == ActionType.FAIL:
             from .controller import research_calls
+            read = any(r.get("ok") and r.get("tool") == "web.fetch" for r in task.tool_results)
+            pushed = any(e.kind == "note" and e.detail.startswith("research: no page read")
+                         for e in task.events)
+            if research_calls(task) and not read and not pushed and _wants_info(task):
+                # Live: three prospectus PDFs failed, then "cannot extract" -> an answer of
+                # "details not present". Search results alone aren't facts: try other pages.
+                task.log("note", "research: no page read yet — trying other sources")
+                return {"status": "run", "pending_validate": False, "next_feedback": (
+                    "NOT DONE: no page has been read successfully yet. web.search again for "
+                    "news / analysis / IPO-tracker pages (not PDFs or official filings), then "
+                    "web.fetch 2-3 of those result pages, then answer.")}
             # Live: 25 good searches/fetches, then "Unable to proceed". Research that has
             # results answers from them instead of failing.
             if research_calls(task) and await c.research_answer(task):

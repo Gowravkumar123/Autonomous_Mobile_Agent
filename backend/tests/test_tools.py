@@ -310,6 +310,24 @@ async def agent_tests():
     t = await run(c, store, task)
     check(not asked, "doing something (book/apply) isn't turned into a research answer")
 
+    # Live: every prospectus PDF failed, then "fail" -> "details not present". Not before
+    # a page has been read: it's told to try news / analysis pages first (once).
+    fb: list[str] = []
+    c, store = make([tool("local.get_weather", city="x"),
+                     AgentAction(type=ActionType.FAIL, text="cannot extract"),
+                     AgentAction(type=ActionType.FAIL, text="still nothing")])
+    real = c._decide
+
+    async def watch(task, skill, screen, feedback=""):
+        fb.append(feedback)
+        return await real(task, skill, screen, feedback)
+    c._decide = watch                                        # type: ignore[assignment]
+    c.llm.complete = fake_complete                           # type: ignore[assignment]
+    t = await run(c, store, Task(prompt="research about Silverton Industries IPO", executor="api",
+                                 owner="admin", goal="research the IPO", skill="generic"))
+    check(any("no page has been read" in f for f in fb) and t.state == TaskState.COMPLETED,
+          "research that read no page tries other sources once before answering")
+
     # 6. pre-authorized: risk-3 write runs without asking; risk-4 payment still asks
     c, store = make([tool("local.create_note", title="pre", body="auth"),
                      tool("local.pay_invoice", invoice_id="INV1", amount=500),

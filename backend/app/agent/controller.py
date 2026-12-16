@@ -946,7 +946,7 @@ class AgentController:
             label = f"call {name}({short}) -> {'ok' if ok else 'error'}" + \
                     (" (cached)" if cached else "")
             task.history.append(label)
-            self.store.publish(task.id, "tool", label, ok=ok)
+            self.store.publish(task.id, "tool", label, ok=ok, thought=(action.thought or "")[:240])
             audit(task.id, "tool_call", name, args=args, ok=ok, error=error[:300],
                   cached=cached, elapsed_s=round(elapsed, 3))
             if self.store.db is not None:
