@@ -147,6 +147,7 @@
       case 'task': return onTask(ev);
       case 'reply': return onReply(ev);
       case 'step': return onStep(ev);
+      case 'track': return onTrack(ev);
       case 'screen': return onScreen(ev);
       case 'permission_request': return onPermission(ev);
       case 'permission_decided': return onPermissionDecided(ev);
@@ -249,6 +250,40 @@
   function onStep(ev) {
     if (ev.kind === 'action') addStep(VERBS[ev.action] || ev.action || 'Step', ev.text);
     else if (ev.text && !/^(OCR|validate|scroll had)/i.test(ev.text)) addStep('', ev.text);
+  }
+
+  // How far the task is: its stages (a build on this PC) or its plan, the current one marked.
+  function onTrack(ev) {
+    const stages = ev.stages || [];
+    if (!stages.length) return;
+    if (!current) newAgentMessage('');
+    if (ev.kind !== 'job' && current.trackJob) return;     // the build's own stages win
+    if (!current.track) {
+      const t = el('div', 'tracker');
+      t.appendChild(el('div', 'tracker-title', 'Working on it'));
+      t.appendChild(el('ol', 'tracker-stages'));
+      t.appendChild(el('div', 'tracker-stats muted small'));
+      current.root.insertBefore(t, current.root.querySelector('.step') || null);
+      current.track = t; current.trackT0 = Date.now();
+    }
+    if (ev.kind === 'job') current.trackJob = true;
+    const t = current.track, at = Math.max(0, ev.at || 0);
+    const ol = t.querySelector('.tracker-stages');
+    ol.textContent = '';
+    stages.forEach((s, i) => {
+      const li = el('li', i < at ? 'done' : i === at ? 'now' : 'todo',
+                    s + (i === at && ev.detail ? ` — ${ev.detail}` : ''));
+      ol.appendChild(li);
+    });
+    const min = Math.floor((Date.now() - current.trackT0) / 60000);
+    t.querySelector('.tracker-title').textContent = `Stage ${at + 1} of ${stages.length}: ${stages[at]}`;
+    const bits = [];
+    if (ev.files) bits.push(`${ev.files} files written`);
+    if (ev.commands) bits.push(`${ev.commands} commands run`);
+    const m = ev.minutes != null ? ev.minutes : min;
+    if (m) bits.push(`${m} min`);
+    t.querySelector('.tracker-stats').textContent = bits.join(' · ');
+    $('liveStep').textContent = `Stage ${at + 1} of ${stages.length}: ${stages[at]}`;
   }
 
   function onScreen(ev) {
@@ -358,6 +393,7 @@
 
   function onResult(ev) {
     taskState = ev.state;
+    if (current && current.track) current.track.classList.add('finished');
     const failed = ev.state === 'FAILED' || ev.state === 'CANCELLED';
     const r = el('div', 'result' + (failed ? ' failed' : ''));
     const tag = { COMPLETED: 'Done', WAITING_FOR_USER: 'Result', FAILED: 'Could not finish', CANCELLED: 'Stopped' }[ev.state] || ev.state;

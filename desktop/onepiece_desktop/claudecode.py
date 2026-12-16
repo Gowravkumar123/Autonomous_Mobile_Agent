@@ -139,6 +139,49 @@ def project_dir(project: str, workspace: Path) -> Path | str:
     return workspace / "projects" / _slug(p)
 
 
+class Track:
+    """How far a job is: its stages, the current one, and how much Claude has done.
+    Sent with every progress line, so the phone and the PC app can show it."""
+
+    BUILD = ["Understand the request", "Plan and build", "Check it works",
+             "Fix what the check found", "Ready"]
+    CHANGE = ["Make the change", "Check it works", "Fix what the check found", "Ready"]
+    REVIEW = ["Check it works", "Ready"]
+    DEPLOY = ["Check sign-ins", "Get it ready for Vercel", "Check it works",
+              "Fix what the check found", "Create the Vercel project", "Put the code on GitHub",
+              "Vercel settings", "Go live", "Test the live site", "Live"]
+
+    def __init__(self) -> None:
+        self.stages: list[str] = []
+        self.at, self.detail, self.t0 = -1, "", time.monotonic()
+        self.files: set[str] = set()
+        self.commands = 0
+
+    def start(self, stages: list[str]) -> None:
+        self.__init__()
+        self.stages = list(stages)
+
+    def stage(self, name: str, detail: str = "") -> bool:
+        if name not in self.stages:
+            return False
+        self.at, self.detail = self.stages.index(name), detail
+        return True
+
+    def saw(self, block: dict) -> None:
+        if block.get("type") != "tool_use":
+            return
+        inp = block.get("input") or {}
+        if block.get("name") in ("Write", "Edit", "MultiEdit") and inp.get("file_path"):
+            self.files.add(str(inp["file_path"]))
+        elif block.get("name") in ("Bash", "PowerShell"):
+            self.commands += 1
+
+    def snapshot(self) -> dict:
+        return {"stages": self.stages, "at": self.at, "detail": self.detail,
+                "files": len(self.files), "commands": self.commands,
+                "minutes": int((time.monotonic() - self.t0) // 60)}
+
+
 class ClaudeCode:
     def __init__(self, workspace: Path, inbox: Path | None = None,
                  progress: Callable[[str], None] | None = None,
@@ -156,6 +199,12 @@ class ClaudeCode:
         self._deadline = time.monotonic() + TOTAL_S
         self._needs: set[str] = set()      # NEEDS_INSTALL lines from every Claude run
         self._lock = threading.Lock()
+        self.track = Track()
+
+    def stage(self, name: str, detail: str = "") -> None:
+        if self.track.stage(name, detail):
+            self.progress(f"Stage {self.track.at + 1} of {len(self.track.stages)}: {name}"
+                          + (f" ({detail})" if detail else ""))
 
     @property
     def cancelled(self) -> bool:
@@ -245,6 +294,7 @@ class ClaudeCode:
                     final = ev
                 elif ev.get("type") == "assistant":
                     for b in (ev.get("message") or {}).get("content") or []:
+                        self.track.saw(b)
                         note = _describe(b, cwd)
                         if note:
                             self.progress(note)
@@ -311,11 +361,15 @@ class ClaudeCode:
 
         report: list[str] = [f"Project folder: {d}"]
         cost = 0.0
+        if not getattr(self, "deploying", False):
+            self.track.start({"build": Track.BUILD, "change": Track.CHANGE}.get(action, Track.REVIEW))
         # Let the user watch: the folder in the chat, and VS Code open on it from the start
         # (live: the work happened in a hidden folder and VS Code only opened at the end).
         self.progress(f"Claude Code works in {d}")
         if args.get("open_vscode", True) and self._open_vscode(d):
             self.progress("Opened the project in VS Code — files appear there as Claude writes them")
+        if not getattr(self, "deploying", False):
+            self.stage(self.track.stages[0])
         if action in ("build", "change"):
             if action == "build":
                 (d / "docs").mkdir(exist_ok=True)
@@ -323,6 +377,7 @@ class ClaudeCode:
                 if reqs:
                     (d / "docs" / "REQUIREMENTS.md").write_text(reqs, encoding="utf-8")
                 self.progress(f"Claude Code is analysing the requirements in {d.name}…")
+                self.stage("Plan and build")
                 prompt = _build_prompt(reqs, extra, copied)
                 res = self._claude(d, prompt)
             else:
@@ -344,6 +399,8 @@ class ClaudeCode:
         q = self.quality_loop(d, state, focus=extra if action == "review" else "",
                               fix=action != "review")
         _save(state_f, state)
+        if q["verified"]:
+            self.stage("Ready")
         return self._finish(args, d, report + q["notes"], cost + q["cost"], q)
 
     def quality_loop(self, d: Path, state: dict, *, focus: str = "", fix: bool = True) -> dict:
@@ -354,6 +411,7 @@ class ClaudeCode:
         cost, issues, rounds = 0.0, [], 0
         state["verified"] = ""
         while True:
+            self.stage("Check it works", "" if not rounds else f"again, after fix {rounds}")
             self.progress("A separate Claude is checking the app against the requirements…"
                           if not rounds else f"Checking again after fix {rounds}…")
             rev = self._claude(d, _review_prompt(focus, issues, state.get("changes")), review=True)
@@ -379,6 +437,8 @@ class ClaudeCode:
                         "why": f"{len(issues)} problem(s) left" +
                                (f" after {rounds} fix rounds" if fix else "")}
             rounds += 1
+            self.stage("Fix what the check found",
+                       f"{len(issues)} problem(s), round {rounds} of {MAX_FIX_ROUNDS}")
             self.progress(f"Claude Code is fixing {len(issues)} problem(s) — round {rounds} of "
                           f"at most {MAX_FIX_ROUNDS}…")
             res = self.fix(d, state, issues)

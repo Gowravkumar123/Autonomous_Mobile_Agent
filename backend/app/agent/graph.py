@@ -491,6 +491,7 @@ def build_react_graph(controller):
             action = await c._decide(task, skill, screen, feedback=(
                 f"{feedback}\nPLAN REVISED — follow the new [NOW] step.").strip())
             strategist.note_progress(task, action.plan_step)
+        c._track(task)
         task.log("action", f"{action.type.value}", thought=action.thought)
         return {"action": action}
 

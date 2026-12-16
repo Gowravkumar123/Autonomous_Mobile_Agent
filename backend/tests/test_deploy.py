@@ -88,6 +88,12 @@ class FakeCC:
 
     def __init__(self, world):
         self.w, self.cancelled = world, False
+        from onepiece_desktop.claudecode import Track
+        self.track, self.stages = Track(), []
+
+    def stage(self, name, detail=""):
+        if self.track.stage(name, detail):
+            self.stages.append(name)
 
     def cancel(self):
         self.cancelled = True
@@ -181,7 +187,8 @@ def world(**kw):
 def deploy(w, project=""):
     t = {"git": ["git"], "gh": ["gh"], "vercel": ["vercel"]}
     http = w["http"] if callable(w["http"]) else (lambda _u: w["http"])
-    return Deployer(w["ws"], cc=FakeCC(w), http=http, tools=t).run({"project": project})
+    w["cc"] = FakeCC(w)
+    return Deployer(w["ws"], cc=w["cc"], http=http, tools=t).run({"project": project})
 
 
 def ran(w, text):
@@ -194,6 +201,9 @@ def flow() -> None:
     check(r["ok"] and r["text"].startswith("DEPLOYED. Live: https://portal.vercel.app")
           and "github.com/me/recruitment-management-portal (private)" in r["text"]
           and "PASSED" in r["text"], "deployed: live address, private repo, live check")
+    check(w["cc"].stages == ["Check sign-ins", "Get it ready for Vercel", "Create the Vercel project", "Put the code on GitHub",
+                             "Vercel settings", "Go live", "Test the live site", "Live"],
+          "the deploy reports its stages in order")
     check(ran(w, "repo create")[0] < ran(w, "push -u origin")[0] < ran(w, "deploy --prod")[0],
           "order: create repo -> push -> deploy")
     check("--private" in w["calls"][ran(w, "repo create")[0]][0]

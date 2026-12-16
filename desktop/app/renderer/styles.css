@@ -153,3 +153,17 @@ main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 380px; min-
 .attach-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; }
 .attach-chip button { padding: 0 6px; line-height: 1.2; }
 #attachBtn { padding: 0 10px; font-size: 16px; }
+
+/* Task tracker: stages with the current one marked */
+.tracker { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin: 2px 0 4px; }
+.tracker-title { font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+.tracker-stages { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; font-size: 13px; }
+.tracker-stages li::before { display: inline-block; width: 18px; }
+.tracker-stages li.done { color: var(--muted); }
+.tracker-stages li.done::before { content: "✓"; }
+.tracker-stages li.now { font-weight: 600; }
+.tracker-stages li.now::before { content: "▶"; }
+.tracker-stages li.todo { color: var(--muted); opacity: .7; }
+.tracker-stages li.todo::before { content: "○"; }
+.tracker-stats { margin-top: 6px; }
+.tracker.finished { opacity: .75; }

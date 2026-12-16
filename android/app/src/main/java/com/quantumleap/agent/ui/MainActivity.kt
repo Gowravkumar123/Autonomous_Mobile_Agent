@@ -557,43 +557,93 @@ class MainActivity : AppCompatActivity() {
         scrollDown()
     }
 
-    // ---- a long job on the PC (Claude Code building / deploying): one live card ----
-    private var jobText: TextView? = null
-    private var jobTitle: TextView? = null
-    private var jobLines = listOf<String>()
-    private var jobStart = 0L
-    private val jobTick = object : Runnable {
+    // ---- the task tracker: how far the task is (its stages / plan) + what it's doing now ----
+    private var trackCard: LinearLayout? = null
+    private var trackTitle: TextView? = null
+    private var trackStages: LinearLayout? = null
+    private var trackStats: TextView? = null
+    private var trackText: TextView? = null
+    private var trackLines = listOf<String>()
+    private var trackStart = 0L
+    private var trackFromJob = false        // stages reported by the PC's build beat the plan
+    private var trackStats0 = ""
+    private val trackTick = object : Runnable {
         override fun run() {
-            val t = jobTitle ?: return
-            val min = (android.os.SystemClock.elapsedRealtime() - jobStart) / 60000
-            t.text = "Working on your PC" + if (min > 0) " · $min min" else ""
+            trackTitle ?: return
+            renderTrackTitle()
             ui.postDelayed(this, 15000)
         }
     }
 
-    private fun progress(line: String) {
-        if (line.isBlank()) return
-        if (jobText == null) {
-            val c = card(accent)
-            jobTitle = text("Working on your PC", 14f, ink, bold = true).also { c.addView(it) }
-            jobText = text("", 13f, muted).also { c.addView(it, lp(top = 4)) }
-            messages.addView(c, lp(top = 6, bottom = 6))
-            jobLines = emptyList()
-            jobStart = android.os.SystemClock.elapsedRealtime()
-            ui.removeCallbacks(jobTick); ui.post(jobTick)
-            scrollDown()
+    private fun renderTrackTitle() {
+        val min = (android.os.SystemClock.elapsedRealtime() - trackStart) / 60000
+        trackTitle?.text = (if (trackFromJob) "Working on your PC" else "Working on it") +
+            if (min > 0) " · $min min" else ""
+    }
+
+    private fun ensureTrack() {
+        if (trackCard != null) return
+        val c = card(accent)
+        trackTitle = text("Working on it", 14f, ink, bold = true).also { c.addView(it) }
+        trackStages = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            .also { c.addView(it, lp(top = 6)) }
+        trackStats = text("", 12f, muted).apply { visibility = View.GONE }.also { c.addView(it, lp(top = 4)) }
+        trackText = text("", 12.5f, muted).apply { visibility = View.GONE }.also { c.addView(it, lp(top = 6)) }
+        messages.addView(c, lp(top = 6, bottom = 6))
+        trackCard = c
+        trackLines = emptyList(); trackFromJob = false; trackStats0 = ""
+        trackStart = android.os.SystemClock.elapsedRealtime()
+        ui.removeCallbacks(trackTick); ui.post(trackTick)
+        scrollDown()
+    }
+
+    /** Stages with the current one marked: ✓ done, ▶ now, ○ still to do. */
+    private fun track(d: JSONObject) {
+        val st = d.optJSONArray("stages") ?: return
+        if (st.length() == 0) return
+        val job = d.optString("kind") == "job"
+        if (!job && trackFromJob) return
+        val atEnd = !chatScroll.canScrollVertically(1)
+        ensureTrack()
+        if (job) trackFromJob = true
+        renderTrackTitle()
+        val at = d.optInt("at", 0)
+        val box = trackStages ?: return
+        box.removeAllViews()
+        for (i in 0 until st.length()) {
+            val now = i == at
+            val label = st.optString(i) + if (now && d.optString("detail").isNotBlank()) " — ${d.optString("detail")}" else ""
+            box.addView(text((if (i < at) "✓  " else if (now) "▶  " else "○  ") + label, 13f,
+                if (now) ink else muted, bold = now), lp(top = 2))
         }
+        val parts = mutableListOf("Stage ${at + 1} of ${st.length()}")
+        if (d.optInt("files") > 0) parts += "${d.optInt("files")} files written"
+        if (d.optInt("commands") > 0) parts += "${d.optInt("commands")} commands run"
+        trackStats0 = parts.joinToString(" · ")
+        trackStats?.apply { text = trackStats0; visibility = View.VISIBLE }
+        if (atEnd) scrollDown()
+    }
+
+    private fun progress(line: String, data: JSONObject? = null) {
+        if (line.isBlank()) return
         val atEnd = !chatScroll.canScrollVertically(1)      // don't pull back someone reading above
-        jobLines = (jobLines + line).takeLast(5)
-        jobText?.text = jobLines.joinToString("\n") { "• " + if (it.length > 140) it.take(140) + "…" else it }
+        ensureTrack()
+        data?.optJSONObject("track")?.let { track(it) }
+        trackLines = (trackLines + line).takeLast(4)
+        trackText?.apply {
+            visibility = View.VISIBLE
+            text = trackLines.joinToString("\n") { "• " + if (it.length > 140) it.take(140) + "…" else it }
+        }
         if (atEnd) scrollDown()
     }
 
     private fun endJob(state: String) {
-        val t = jobTitle ?: return
-        ui.removeCallbacks(jobTick)
-        t.text = when (state) { "FAILED" -> "Stopped with a problem"; "CANCELLED" -> "Stopped"; else -> "Finished on your PC" }
-        jobTitle = null; jobText = null
+        val t = trackTitle ?: return
+        ui.removeCallbacks(trackTick)
+        val min = (android.os.SystemClock.elapsedRealtime() - trackStart) / 60000
+        t.text = when (state) { "FAILED" -> "Stopped with a problem"; "CANCELLED" -> "Stopped"; else -> "Finished" } +
+            if (min > 0) " · $min min" else ""
+        trackTitle = null; trackText = null; trackStages = null; trackStats = null; trackCard = null
     }
 
     /** The user's own words: the server adds the attached documents' text after them. */
@@ -706,9 +756,11 @@ class MainActivity : AppCompatActivity() {
                 else if (shown != null && prompt.isNotBlank() && prompt.trim() != shown.trim())
                     step("Understood: $prompt", italic = true)
                 // Opened in the middle of a long job: its latest steps, not an empty chat.
-                t.optJSONArray("progress")?.let { a ->
-                    if (jobText == null && t.optString("state") !in TERMINAL)
+                if (t.optString("state") !in TERMINAL) {
+                    t.optJSONObject("track")?.let { track(it) }
+                    t.optJSONArray("progress")?.let { a ->
                         for (i in 0 until a.length()) progress(a.optString(i))
+                    }
                 }
                 applyState(t.optString("state"), t.optString("summary"), t.optString("error"))
             }
@@ -730,7 +782,8 @@ class MainActivity : AppCompatActivity() {
         when (kind) {
             "state" -> applyState(detail, data.optString("summary"), data.optString("error"))
             "note" -> if (detail.isNotBlank() && !detail.startsWith("fast lane")) step("• $detail")
-            "progress" -> progress(detail)
+            "progress" -> progress(detail, data)
+            "track" -> track(data)
             "tool" -> step("• " + prettyTool(detail))
             "action" -> step("▸ $detail")
             "approval" -> step("Approval needed: $detail", warn)

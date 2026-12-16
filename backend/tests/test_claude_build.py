@@ -133,6 +133,15 @@ def main() -> None:
     check("crashes on empty input" in rv2["prompt"], "the second check re-tests what was wrong")
     check(fx["args"][fx["args"].index("--resume") + 1] == "sess-build" and "crashes on empty input" in fx["prompt"],
           "fix resumes the build session with the review's issues")
+    stages = [n for n in notes if n.startswith("Stage ")]
+    check(stages == ["Stage 1 of 5: Understand the request", "Stage 2 of 5: Plan and build",
+                     "Stage 3 of 5: Check it works",
+                     "Stage 4 of 5: Fix what the check found (2 problem(s), round 1 of 3)",
+                     "Stage 3 of 5: Check it works (again, after fix 1)", "Stage 5 of 5: Ready"],
+          "the build reports each stage, in order, with fix rounds")
+    snap = tool.track.snapshot()
+    check(snap["at"] == 4 and snap["files"] == 1 and snap["commands"] == 2,
+          "how far: files written and commands run are counted")
     check(all(Path(x["cwd"]) == proj for x in c), "every run works inside the project folder")
     check("NEEDS_INSTALL" in r["text"] and "winget install Python.Python.3.12" in r["text"],
           "sensitive install reported for the user's approval")

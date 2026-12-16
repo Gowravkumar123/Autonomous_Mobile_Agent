@@ -221,6 +221,17 @@ async def _approval_task_id(approval_id: str) -> str | None:
     return await app.state.cluster.approval_task(approval_id)
 
 
+def _clean_track(t) -> dict | None:
+    """A job's stages as the PC reports them — only plain, bounded values pass."""
+    if not isinstance(t, dict) or not isinstance(t.get("stages"), list):
+        return None
+    stages = [str(s)[:80] for s in t["stages"][:12]]
+    num = lambda k: int(t[k]) if isinstance(t.get(k), (int, float)) else 0   # noqa: E731
+    return {"stages": stages, "at": max(-1, min(num("at"), len(stages) - 1)),
+            "detail": str(t.get("detail") or "")[:200], "files": num("files"),
+            "commands": num("commands"), "minutes": num("minutes"), "kind": "job"}
+
+
 def _task_view(task: Task, full: bool = False) -> dict:
     view = {
         "task_id": task.id, "state": task.state.value, "prompt": task.prompt,
@@ -233,6 +244,8 @@ def _task_view(task: Task, full: bool = False) -> dict:
     }
     if full:
         view["progress"] = app.state.store.progress.get(task.id, [])
+        view["track"] = app.state.store.track.get(task.id) or (
+            {"stages": task.plan[:12], "at": task.plan_step, "kind": "plan"} if task.plan else None)
         view["history"] = task.history
         view["events"] = [e.model_dump() for e in task.events]
     return view
@@ -1054,7 +1067,7 @@ async def ws_device(socket: WebSocket, device_id: str):
                 task = await _lookup(str(msg.get("task_id") or ""))
                 text = " ".join(str(msg.get("text") or "").split())[:300]
                 if task and text and task.device_id == device_id and task.state not in TERMINAL:
-                    app.state.store.publish_progress(task, text)
+                    app.state.store.publish_progress(task, text, _clean_track(msg.get("track")))
             else:
                 session.on_message(msg)   # correlate observe/act responses by rid
     except WebSocketDisconnect:

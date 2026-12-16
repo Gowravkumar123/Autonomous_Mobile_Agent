@@ -1786,3 +1786,21 @@ class AgentController:
         self.store.publish(task.id, "state", task.state.value, summary=task.summary,
                            error=task.error)
         self.store.schedule_persist(task)   # durable checkpoint in Postgres (if configured)
+        self._track(task)
+
+    def _track(self, task: Task) -> None:
+        """How far the task is: its plan and the step being worked on, when that changes
+        (the apps show it as a checklist)."""
+        if not task.plan:
+            return
+        now = (tuple(task.plan[:12]), task.plan_step)
+        sent = getattr(self, "_tracked", None)
+        if sent is None:
+            sent = self._tracked = {}
+        if sent.get(task.id) == now:
+            return
+        sent[task.id] = now
+        while len(sent) > 200:
+            sent.pop(next(iter(sent)))
+        self.store.publish(task.id, "track", "", stages=list(now[0]), at=task.plan_step,
+                           source="plan")

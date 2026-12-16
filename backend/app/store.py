@@ -20,6 +20,7 @@ class TaskStore:
         # Last progress lines of a long job on the PC (task id -> lines), for an app opened
         # in the middle of it. Not kept in the task: only the newest lines matter.
         self.progress: dict[str, list[str]] = {}
+        self.track: dict[str, dict] = {}          # task id -> how far it is (stages, current)
         self.db = None  # optional app.db.postgres.Database — durable copy of every task
         self.cluster = None  # optional app.cluster.RedisCluster — snapshots + event fan-out
 
@@ -73,12 +74,17 @@ class TaskStore:
     def unsubscribe(self, q: asyncio.Queue) -> None:
         self._subscribers.discard(q)
 
-    def publish_progress(self, task: Task, text: str) -> None:
+    def publish_progress(self, task: Task, text: str, track: dict | None = None) -> None:
         lines = self.progress.pop(task.id, [])
         self.progress[task.id] = (lines + [text])[-5:]
-        while len(self.progress) > 50:
-            self.progress.pop(next(iter(self.progress)))
-        event = {"task_id": task.id, "kind": "progress", "detail": text, "data": {},
+        if track:
+            self.track.pop(task.id, None)
+            self.track[task.id] = track
+        for d in (self.progress, self.track):
+            while len(d) > 50:
+                d.pop(next(iter(d)))
+        event = {"task_id": task.id, "kind": "progress", "detail": text,
+                 "data": {"track": track} if track else {},
                  "owner": task.owner or task.device_id}
         self.publish_local(event)
         if self.cluster is not None and self.cluster.enabled:

@@ -796,13 +796,17 @@ class Engine:
 
     async def _tool_progress(self, text: str) -> None:
         job = self._job or self.task_id
+        cc = getattr(self.local_tools, "_claude", None)
+        track = cc.track.snapshot() if cc is not None and cc.track.stages else None
         if job and job == self.task_id:
             await self.emit({"type": "step", "task_id": job, "kind": "note",
                              "text": text[:300]})
+            if track:
+                await self.emit({"type": "track", "task_id": job, **track, "kind": "job"})
         if self._job and self.agent is not None:
             try:                           # the phone (or whoever started it) sees it too
                 await self.agent.send({"type": "tool_progress", "task_id": self._job,
-                                       "text": text[:300]})
+                                       "text": text[:300], "track": track})
             except Exception as e:         # noqa: BLE001 — the link dropped; the job goes on
                 log.info("progress not sent: %s", e)
 
@@ -995,6 +999,9 @@ class Engine:
         elif kind == "tool":
             await self.emit({"type": "step", "task_id": self.task_id, "kind": "tool",
                              "text": detail})
+        elif kind == "track" and data.get("stages"):
+            await self.emit({"type": "track", "task_id": self.task_id,
+                             "stages": data["stages"], "at": data.get("at", 0), "kind": "plan"})
 
     # ------------------------------------------------------------------ #
     # agent hooks

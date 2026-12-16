@@ -103,7 +103,10 @@ def main() -> None:
                 wc.send_json({"type": "tool_progress", "task_id": tk.id, "text": "fake"})
                 time.sleep(0.3)
                 for i in range(7):
-                    wb.send_json({"type": "tool_progress", "task_id": tk.id, "text": f"step {i}"})
+                    wb.send_json({"type": "tool_progress", "task_id": tk.id, "text": f"step {i}",
+                                  "track": {"stages": ["Build", "Check"], "at": 1, "files": 3,
+                                            "detail": "x" * 999, "evil": "<script>"}
+                                  if i == 6 else None})
                 while True:
                     e = ev.receive_json()
                     if e["task_id"] == tk.id:
@@ -114,6 +117,13 @@ def main() -> None:
             v = c.get(f"/v1/tasks/{tk.id}", headers=H).json()
             check(v["progress"] == [f"step {i}" for i in range(2, 7)],
                   "opened later, the app gets the latest five")
+            tr = v["track"]
+            check(tr["stages"] == ["Build", "Check"] and tr["at"] == 1 and tr["files"] == 3
+                  and len(tr["detail"]) == 200 and "evil" not in tr,
+                  "and how far it is (stages checked and bounded)")
+            plain = app.state.store.create(Task(prompt="p", owner="phone-T", plan=["a", "b"]))
+            check(c.get(f"/v1/tasks/{plain.id}", headers=H).json()["track"]["stages"] == ["a", "b"],
+                  "any other task: its plan is the tracker")
         finally:
             app.state.devices._sessions.pop("desktop-test", None)
     print(f"\nFILES TO PC PASS  ({PASS} checks)")

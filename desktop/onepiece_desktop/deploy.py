@@ -25,7 +25,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
-from .claudecode import (RULES, ClaudeCode, _clip, _issues, _load, _save, _slug, _verdict,
+from .claudecode import (RULES, ClaudeCode, Track, _clip, _issues, _load, _save, _slug, _verdict,
                          fingerprint, project_dir)
 
 log = logging.getLogger("onepiece.deploy")
@@ -124,7 +124,10 @@ class Deployer:
 
     def _run(self, args: dict) -> str:
         d = self._project(str(args.get("project") or ""))
+        self.cc.track.start(Track.DEPLOY)
+        self.cc.deploying = True
         self.progress(f"Deploying {d.name} ({d})")
+        self.cc.stage("Check sign-ins")
         login = self._signed_in(d)
         state_f = d / ".zoro" / "claude.json"
         state = _load(state_f)
@@ -134,16 +137,23 @@ class Deployer:
             self._make_ready(d, state)
             _save(state_f, state)
             plan = _plan(d)
+            self.cc.stage("Create the Vercel project")
             self._vercel_project(d)
+            self.cc.stage("Put the code on GitHub")
             repo = self._github(d, login, state)
+            self.cc.stage("Vercel settings")
             self._env(d, plan)
+            self.cc.stage("Go live")
             try:
                 url = self._publish(d)
             except Broken as e:
                 url = self._repair(d, state, e)
+            self.cc.stage("Test the live site")
             self._live_check(d, state, url)
             state["url"] = url
+            self.cc.stage("Live")
         finally:
+            self.cc.deploying = False
             _save(state_f, state)
         live = self.live
         return (f"DEPLOYED. Live: {url}\nCode: {repo} ({self._visibility(d, repo)})\n"
@@ -223,6 +233,7 @@ class Deployer:
         if (state.get("verified") and state.get("deploy_ready") == state["verified"] == fingerprint(d)):
             self.progress("Already checked and ready for Vercel — nothing changed since.")
             return
+        self.cc.stage("Get it ready for Vercel")
         self.progress("Claude Code is getting the project ready for Vercel…")
         res = self.cc._claude(d, RULES + _READY, resume=state.get("build_session", ""))
         self.cost += res.get("cost", 0.0)

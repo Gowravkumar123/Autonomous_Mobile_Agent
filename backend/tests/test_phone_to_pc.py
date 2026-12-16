@@ -167,7 +167,8 @@ async def long_job_desktop() -> None:
     check(e.ui[0]["type"] == "task" and e.ui[0]["prompt"] == "build a site" and
           any(x.get("text") == "Writing app/page.tsx" for x in e.ui),
           "a build started on the phone shows in the PC app with its steps")
-    check(e.sent == [{"type": "tool_progress", "task_id": "T1", "text": "Writing app/page.tsx"}],
+    check(e.sent == [{"type": "tool_progress", "task_id": "T1", "text": "Writing app/page.tsx",
+                      "track": None}],
           "each step is sent on to the phone")
     check(cancelled == [1], "a Stop for this task stops the build; one for another task doesn't")
     check(e.ui[-1] == {"type": "task", "task_id": "T1", "state": "COMPLETED"} and not e._job,
@@ -192,9 +193,42 @@ async def long_job_desktop() -> None:
           "another task's build doesn't replace the user's own; the phone still gets its steps")
 
 
+async def plan_tracker() -> None:
+    """Every task: its plan and current step go out when they change (not on every event)."""
+    from app.store import TaskStore
+    c = AgentController.__new__(AgentController)
+    c.store = TaskStore()
+    q = c.store.subscribe()
+    t = c.store.create(Task(prompt="p", plan=["Open the site", "Find the price"]))
+    c._emit(t)
+    c._emit(t)
+    t.plan_step = 1
+    c._track(t)
+    ev = []
+    while not q.empty():
+        ev.append(q.get_nowait())
+    tracks = [e["data"] for e in ev if e["kind"] == "track"]
+    check(tracks == [{"stages": ["Open the site", "Find the price"], "at": 0, "source": "plan"},
+                     {"stages": ["Open the site", "Find the price"], "at": 1, "source": "plan"}],
+          "a task's plan is tracked step by step, sent only when it moves")
+
+    from onepiece_desktop.engine import Engine
+    import tempfile
+    e = Engine(home=Path(tempfile.mkdtemp()))
+    e.ui = []
+
+    async def emit(x):
+        e.ui.append(x)
+    e.emit, e.task_id = emit, "T9"
+    await e._task_event({"kind": "track", "data": tracks[1]})
+    check(e.ui == [{"type": "track", "task_id": "T9", "stages": tracks[1]["stages"], "at": 1,
+                    "kind": "plan"}], "the PC app gets it too")
+
+
 if __name__ == "__main__":
     asyncio.run(server_side())
     desktop_side()
     asyncio.run(long_job_server())
     asyncio.run(long_job_desktop())
+    asyncio.run(plan_tracker())
     print(f"\nPHONE TO PC PASS  ({PASS} checks)")
