@@ -171,6 +171,13 @@ async def research_and_playbooks() -> None:
         await strategist.apply_feedback(t5, mem, "desktop-x", worked=False)
         check(not t5.learned_playbook_id and (await mem.get(proven)) is not None,
               "a duplicate isn't linked to the new task; 'Didn't work' can't delete the proven one")
+
+        # Search-and-read only: nothing about an app to learn (live: a "DRHP PDF" how-to from
+        # one run sent the next IPO research to a year-old draft prospectus).
+        t6 = task(goal="research an IPO", prompt="research about Silverton IPO")
+        t6.history = ['call web.search({"query": "x"}) -> ok', 'call web.fetch({"url": "u"}) -> ok']
+        await strategist.learn_playbook(t6, llm, mem, "desktop-x", verified=True)
+        check(not t6.learned_playbook_id, "a search-and-read task doesn't become a how-to")
     finally:
         strategist._web_notes = real_web
 

@@ -404,6 +404,10 @@ async def learn_playbook(task: Task, llm, memory, owner: str, verified: bool) ->
         return
     if task.user_feedback is False:
         return                                    # the user said it didn't work
+    if all(h.startswith(("call ", "the user said", "asked the user")) for h in task.history):
+        # Search-and-read only: no app to learn. Live: "research an IPO via the DRHP PDF" was
+        # learned from one run and steered the next one to a year-old draft prospectus.
+        return
     from .memory import APPROVED, PLAYBOOK, MemoryError_
     user = (f"USER REQUEST: {task.prompt}\nGOAL: {task.goal}\nAPP: {task.app_hint}\n"
             f"RESULT: {task.summary[:300]}\nACTIONS (in order, with outcomes):\n"
