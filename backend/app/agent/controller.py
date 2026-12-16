@@ -470,7 +470,7 @@ class AgentController:
             return "pc.media", {"action": cmd.arg}
         return "pc.tabs", {"action": "close_all"}
 
-    def _lock_target(self, task: Task, target: str):
+    def _lock_target(self, task: Task, target: str, verb: str = "lock"):
         """The device to lock: "pc" / "phone" as said (from either device), or "here" = the
         one the user is talking to. Never guesses between several of a kind."""
         here = self.devices.get(task.device_id) if task.device_id else None
@@ -480,7 +480,7 @@ class AgentController:
                 return here, ""
             target = "pc" if task.owner.startswith("desktop-") else ""
             if not target:
-                return None, "say which one to lock — your PC or your phone"
+                return None, f"say which one to {verb} — your PC or your phone"
         want, label = ("desktop", "PC") if target == "pc" else ("phone", "phone")
         if kind == want:
             return here, ""
@@ -492,7 +492,7 @@ class AgentController:
         if len(found) == 1:
             return found[0], ""
         return None, (f"your {label} isn't connected to Zoro" if not found else
-                      f"several {label}s are connected — I won't guess which one to lock")
+                      f"several {label}s are connected — I won't guess which one to {verb}")
 
     async def _lock(self, task: Task, target: str) -> dict:
         """'Lock my PC / phone' by voice: the OS's own lock screen. Locking only — unlocking
@@ -514,6 +514,160 @@ class AgentController:
         task.history.append(label)
         self.store.publish(task.id, "tool", label, ok=bool(res.get("ok")))
         return res
+
+    async def _email_lane(self, task: Task) -> bool:
+        """"Send a mail to Ravi saying I'll be late": ask what's missing, write a proper
+        formal email, show it, and send it through Gmail on the phone only on "send"."""
+        from . import email_lane as el
+        if task.memory_only or not el.is_email_request(task.prompt):
+            return False
+        owner = self._owner(task)
+
+        def end(state: TaskState, summary: str) -> bool:
+            task.reported_done = True
+            task.summary = summary
+            task.set_state(state, summary[:200])
+            self._emit(task)
+            return True
+
+        def cancelled() -> bool:
+            return end(TaskState.CANCELLED, "Okay — I didn't send the email.")
+
+        phone, why = self._lock_target(task, "phone", "send it from")
+        if phone is None:
+            return end(TaskState.FAILED, "[FAIL] I send email through Gmail on your phone, "
+                                         f"but {why}.")
+        task.goal, task.skill = task.goal or task.prompt, "email"
+        task.plan = ["Work out who it's for and what it should say", "Write the email",
+                     "Show you the draft", "Send it with Gmail on your phone"]
+        task.log("note", "email lane")
+        audit(task.id, "email_lane", "start")
+        task.set_state(TaskState.RUNNING)
+        self._emit(task)
+
+        async def ask(question: str) -> str | None:
+            facts = await self._ask_user(task, [question])
+            if task.cancel_requested:
+                return None
+            task.set_state(TaskState.RUNNING)
+            self._emit(task)
+            return str((facts or {}).get("clarification_answer") or "").strip()
+
+        async def remembered(kind: str) -> list[str]:
+            if self.memory is None:
+                return []
+            try:
+                return [m.content for m in await self.memory.list(owner) if m.kind == kind]
+            except Exception:                            # noqa: BLE001
+                return []
+
+        async def remember(content: str, kind: str) -> None:
+            if self.memory is None:
+                return
+            try:
+                await self.memory.add(owner, content, kind=kind, source="user")
+            except Exception as e:                       # noqa: BLE001
+                log.info("email lane: couldn't remember %r (%s)", content[:60], e)
+
+        d = await el.parse(task.prompt, self.llm.complete_json_fast)
+        if not d.to_name and not d.to_addr:
+            a = await ask("Who should I send the email to? Tell me their name or email address.")
+            if a is None:
+                return cancelled()
+            d.to_addr = el.find_address(a)
+            if not d.to_addr:
+                d.to_name = re.sub(r"^(?:to|it'?s|send it to|for)\s+", "", a.strip(" .!?"),
+                                   flags=re.I)[:80]
+        if not d.to_addr and d.to_name:
+            d.to_addr = el.match_contact(d.to_name, await remembered("contact"))
+        if not d.to_addr:
+            for _ in range(2):
+                a = await ask(f"What's {d.to_name or 'their'}'s email address?"
+                              if d.to_name else "What's their email address?")
+                if a is None:
+                    return cancelled()
+                d.to_addr = el.find_address(a)
+                if d.to_addr:
+                    if d.to_name:
+                        await remember(el.contact_memory(d.to_name, d.to_addr), "contact")
+                    break
+            else:
+                return end(TaskState.FAILED, "[FAIL] I need an email address to send it to — "
+                                             "nothing was sent.")
+        name = d.to_name or d.to_addr
+        task.plan_step = 1
+        if not d.about:
+            a = await ask(f"What should the email to {name} say? A few words is enough — "
+                          "I'll write it properly.")
+            if a is None:
+                return cancelled()
+            d.about = a
+        signs = [re.sub(r"^my name for signing emails is\s+", "", m, flags=re.I).strip(" .")
+                 for m in await remembered("profile")
+                 if m.lower().startswith("my name for signing emails is")]
+        d.sender = signs[0] if signs else ""
+        if not d.sender:
+            a = await ask("What name should I sign your emails with? (I'll remember it.)")
+            if a is None:
+                return cancelled()
+            d.sender = re.sub(r"^(?:my name is|i'?m|it'?s|sign (?:it )?(?:as|with))\s+", "",
+                              a.strip(" .!?"), flags=re.I)[:60]
+            if d.sender:
+                await remember(f"My name for signing emails is {d.sender}", "profile")
+        try:
+            if not await el.write(d, self.llm.complete_json):
+                return end(TaskState.FAILED, "[FAIL] I couldn't write the email — nothing was sent.")
+        except Exception as e:                           # noqa: BLE001
+            return end(TaskState.FAILED, f"[FAIL] I couldn't write the email ({type(e).__name__}) "
+                                         "— nothing was sent.")
+        task.plan_step = 2
+        for _ in range(el.MAX_ROUNDS):
+            draft = el.format_draft(d.to_name, d.to_addr, d.subject, d.body)
+            task.facts["email_draft"] = draft
+            a = await ask(draft + "\n\nShall I send it? Say \"send\", or tell me what to change.")
+            if a is None:
+                return cancelled()
+            if el.is_send(a):
+                break
+            if el.is_cancel(a) or not a:
+                return cancelled()
+            new_addr = el.find_address(a)
+            if new_addr and new_addr.lower() != d.to_addr.lower():
+                d.to_addr = new_addr                 # "send it to ravi@work.com instead"
+                if d.to_name:
+                    await remember(el.contact_memory(d.to_name, d.to_addr), "contact")
+            d.changes.append(a)
+            try:
+                if not await el.write(d, self.llm.complete_json):
+                    task.log("note", "email lane: rewrite failed, showing the last draft")
+            except Exception as e:                       # noqa: BLE001
+                task.log("note", f"email lane: rewrite failed ({type(e).__name__})")
+        else:
+            return end(TaskState.FAILED, "[FAIL] Not sent — we went back and forth too many "
+                                         "times. Ask me again when you're ready.\n\n" + draft)
+        task.plan_step = 3
+        self._emit(task)
+        phone = self.devices.get(getattr(phone, "device_id", "")) or phone
+        args = {"to": d.to_addr, "subject": d.subject, "body": d.body}
+        try:
+            res = await phone.request("tool", timeout=60.0, name="email.send", args=args)
+        except (RuntimeError, OSError, asyncio.TimeoutError) as e:
+            res = {"ok": False, "error": f"couldn't reach your phone ({type(e).__name__})"}
+        res = res if isinstance(res, dict) else {"ok": False, "error": "bad reply"}
+        if not res.get("ok") and "unknown tool" in str(res.get("error") or "").lower():
+            res = {"ok": False, "error": "the Zoro app on your phone is too old to send email "
+                                         "— update it"}
+        ok = bool(res.get("ok"))
+        label = f"call email.send({json.dumps({'to': d.to_addr})}) -> {'ok' if ok else 'error'}"
+        task.history.append(label)
+        self.store.publish(task.id, "tool", label, ok=ok)
+        audit(task.id, "tool_call", "email.send", to=d.to_addr, ok=ok,
+              error=str(res.get("error") or "")[:200])
+        if ok:
+            return end(TaskState.COMPLETED,
+                       f"[OK] Sent your email to {name} ({d.to_addr}) — \"{d.subject}\".")
+        err = str(res.get("error") or "Gmail didn't send it")[:300]
+        return end(TaskState.FAILED, f"[FAIL] The email wasn't sent: {err}\n\n{draft}")
 
     async def _side_command(self, task: Task, cmd, text: str) -> None:
         if cmd.kind == "lock":
@@ -840,7 +994,8 @@ class AgentController:
     async def _run_task_inner(self, task: Task) -> None:
         session = None
         try:
-            if await self._fast_lane(task) or await self._software_lane(task):
+            if await self._fast_lane(task) or await self._email_lane(task) or \
+                    await self._software_lane(task):
                 return
             await self._plan_phase(task)
             if task.state in TERMINAL:
