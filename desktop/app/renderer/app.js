@@ -274,10 +274,15 @@
       taskId = ev.task_id;
       if (!current || current.taskId !== ev.task_id) newAgentMessage(ev.prompt);
       current.taskId = ev.task_id;
-      addStep('Heard', `"${short(ev.prompt, 60)}"`);
-      if (ev.understood) addStep('Understood', ev.understood);
-      addStep('Thinking', '');
-      badge('thinking', 'Thinking');
+      if (ev.via === 'elsewhere') {                // started on the phone (or another app)
+        addStep('From another device', `"${short(ev.prompt, 60)}"`);
+        badge('working', 'Working');
+      } else {
+        addStep('Heard', `"${short(ev.prompt, 60)}"`);
+        if (ev.understood) addStep('Understood', ev.understood);
+        addStep('Thinking', '');
+        badge('thinking', 'Thinking');
+      }
     }
     taskState = ev.state || taskState;
     syncButtons();

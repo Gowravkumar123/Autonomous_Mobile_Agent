@@ -253,7 +253,10 @@ function pointAt(pt) {                   // pt: physical screen pixels from the 
   if (!overlaysAllowed() || !Array.isArray(pt)) return;
   let to = { x: pt[0], y: pt[1] };
   try { if (process.platform === 'win32') to = screen.screenToDipPoint(to); } catch { /* keep */ }
-  showPointer(overlayState.state === 'idle' ? 'working' : overlayState.state);
+  const orphan = overlayState.state === 'idle';   // an action for a task this window isn't showing
+  showPointer(orphan ? 'working' : overlayState.state);
+  // ...never leave that pointer "working" forever: hide it once the actions stop.
+  if (orphan) ptrHideTimer = setTimeout(hidePointer, 5000);
   const from = ptrPos || to, dx = to.x - from.x, dy = to.y - from.y;
   ptrFlight = { from, to, t0: Date.now(), ms: 420 };
   pointerWin.webContents.send('pointer', { fly: { angle: Math.atan2(dy, dx), dist: Math.hypot(dx, dy) } });

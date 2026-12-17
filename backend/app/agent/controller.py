@@ -1900,6 +1900,10 @@ class AgentController:
         payload = action.model_dump(mode="json")
         if self._remote(task):
             payload["remote"] = True          # the PC can't ask the user; it's at the phone
+        if getattr(device, "kind", "phone") != "phone":
+            # The PC app follows tasks started elsewhere (phone, API) by this id: live, it
+            # showed Zoro's pointer "working" forever because it never saw the task end.
+            payload["task_id"] = task.id
         err = ""
         with obs.span("device.act", **{"device.kind": getattr(device, "kind", "phone"),
                                        "device.action": action.type.value}) as sp:

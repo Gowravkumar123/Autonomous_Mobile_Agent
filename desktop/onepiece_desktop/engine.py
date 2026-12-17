@@ -609,7 +609,7 @@ class Engine:
                          "mid_task": mid_task})
 
     async def adopt_task(self, task_id: str, shown: str | None = None,
-                         reset: bool = True) -> None:
+                         reset: bool = True, via: str = "") -> None:
         try:
             t = await self._api("GET", f"/v1/tasks/{task_id}")
         except Exception as e:
@@ -642,7 +642,7 @@ class Engine:
         await self.emit({"type": "task", "task_id": task_id, "state": self.task_state,
                          "prompt": shown or prompt, "understood": prompt if shown and
                          shown.strip() != prompt.strip() else "",
-                         "via": "typed" if shown is not None else "voice"})
+                         "via": via or ("typed" if shown is not None else "voice")})
         if self._events_task:
             self._events_task.cancel()
         self._events_task = asyncio.create_task(self._follow(task_id))
@@ -1041,6 +1041,12 @@ class Engine:
 
     async def _gate(self, action: dict | None) -> str:
         """Before Zoro observes/acts: is the app it would touch allowed? If not, ask."""
+        tid = str((action or {}).get("task_id") or "")
+        if tid and tid != self.task_id and (not self.task_id or self.task_state in TERMINAL):
+            # A task started elsewhere (the phone, the API) is acting on this PC: show and
+            # follow it like one typed here (live: its pointer stayed "working" forever,
+            # because the app never learned that the task had ended).
+            await self.adopt_task(tid, reset=False, via="elsewhere")
         if action is not None:
             ev = {"type": "step", "task_id": self.task_id, "kind": "action",
                   "action": action.get("type"),
