@@ -140,6 +140,9 @@ function overlayWindow(file, extra) {
                       backgroundThrottling: false },
   });
   w.setAlwaysOnTop(true, 'screen-saver');
+  // Invisible to screen capture (WDA_EXCLUDEFROMCAPTURE): Zoro's computer use works from
+  // screenshots, and its own dock/pointer/glow in them only confuse the model.
+  try { w.setContentProtection(true); } catch { /* older Windows: still shown */ }
   w.loadFile(path.join(__dirname, 'renderer', file));
   w.webContents.on('will-navigate', (e) => e.preventDefault());
   return w;
@@ -190,6 +193,9 @@ function ensurePointer() {
   return pointerWin;
 }
 function movePointer(x, y) {
+  // Only touch the window when it actually moves (live: a 60 fps setBounds on this
+  // always-on-top window while Zoro typed into the Start menu closed the Start menu).
+  if (ptrPos && Math.round(ptrPos.x) === Math.round(x) && Math.round(ptrPos.y) === Math.round(y)) return;
   ptrPos = { x, y };
   pointerWin.setBounds({ x: Math.round(x - PTR_TIP.x), y: Math.round(y - PTR_TIP.y), width: PTR.w, height: PTR.h });
 }

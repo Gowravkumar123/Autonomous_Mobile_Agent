@@ -173,11 +173,18 @@ async def _lookup(task_id: str) -> Task | None:
     return task
 
 
-async def _own_task(p: Principal, task_id: str) -> Task:
+async def _own_task(p: Principal, task_id: str, running_here: bool = False) -> Task:
     task = await _lookup(task_id)
-    if task is None or not _visible(p, task):
+    if task is None or not (_visible(p, task) or (running_here and _runs_on(p, task))):
         raise HTTPException(404, "task not found")
     return task
+
+
+def _runs_on(p: Principal, task: Task) -> bool:
+    """The device this task is DRIVING (a PC doing a task from the phone or the API): it may
+    follow the task, read its result and stop it — it already sees every step on its own
+    screen. Live: the PC app couldn't read such a task, so its card never closed."""
+    return p.scope == "device" and bool(task.device_id) and task.device_id == p.sub
 
 
 async def _all_tasks() -> list[Task]:
@@ -595,7 +602,7 @@ async def list_tasks(p: Principal = Depends(principal)):
 @app.get("/v1/tasks/{task_id}")
 @app.get("/tasks/{task_id}")
 async def get_task(task_id: str, p: Principal = Depends(principal)):
-    return _task_view(await _own_task(p, task_id), full=True)
+    return _task_view(await _own_task(p, task_id, running_here=True), full=True)
 
 
 @app.post("/tasks/{task_id}/approve")
@@ -748,7 +755,7 @@ async def task_feedback(task_id: str, body: Feedback, p: Principal = Depends(pri
 @app.post("/v1/tasks/{task_id}/cancel")
 @app.post("/tasks/{task_id}/cancel")
 async def cancel(task_id: str, p: Principal = Depends(principal)):
-    await _own_task(p, task_id)
+    await _own_task(p, task_id, running_here=True)        # Stop on the PC it drives
     try:
         await _ctl(task_id, "cancel")
     except HTTPException as e:
@@ -1097,7 +1104,7 @@ async def _stream_events(socket: WebSocket, task_id: str | None) -> None:
         return
     if task_id is not None:
         task = await _lookup(task_id)
-        if task is None or not _visible(p, task):
+        if task is None or not (_visible(p, task) or _runs_on(p, task)):
             await socket.close(code=1008)
             return
     await socket.accept()
@@ -1107,7 +1114,9 @@ async def _stream_events(socket: WebSocket, task_id: str | None) -> None:
             event = await q.get()
             if task_id is not None and event.get("task_id") != task_id:
                 continue
-            if not p.is_admin:
+            if not p.is_admin and task_id is None:
+                # ONE task's stream was authorised when it opened (owner, or the device the
+                # task drives). The all-tasks stream shows a device only its own tasks.
                 # Events from other workers carry the owner (no local task object).
                 task = app.state.store.get(event.get("task_id", ""))
                 owner = (task.owner or task.device_id) if task else event.get("owner", "")
