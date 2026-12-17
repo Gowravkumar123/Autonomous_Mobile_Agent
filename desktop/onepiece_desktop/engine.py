@@ -141,6 +141,7 @@ class LocalTools:
         self.fetch = fetch                # (upload id, folder) -> Path: a file sent from the phone
         self.computer = computer          # async (args) -> result: one computer-use action
         self._claude = None               # ClaudeCode while pc.claude / pc.deploy runs (Stop cancels it)
+        self.stopped = None               # (task_id) -> True if the user pressed Stop for it
 
     def cancel(self) -> None:
         if self._claude is not None:
@@ -206,6 +207,8 @@ class LocalTools:
             finally:
                 self._claude = None
         if name == "pc.run":
+            if self.stopped is not None and self.stopped(str(args.get("task_id") or "")):
+                return {"ok": False, "error": "stopped by the user"}
             from . import pcrun
             return await asyncio.get_running_loop().run_in_executor(
                 None, pcrun.run, str(args.get("language") or ""), str(args.get("code") or ""),
@@ -279,6 +282,7 @@ class Engine:
                                       progress=self._tool_progress,
                                       fetch=self.download_upload,
                                       computer=self.computer_action)
+        self.local_tools.stopped = lambda tid: bool(tid) and tid in self._stopped
         self._camera_pending: dict[str, asyncio.Future] = {}
         self.camera_dir = Path.home() / "Pictures" / "Zoro"      # where captures are saved
         self.voice = None                  # VoiceRelay while a voice conversation streams
@@ -287,6 +291,7 @@ class Engine:
         self.task_state = ""
         self._job = ""                     # the task whose Claude Code job runs here now
         self._elsewhere = ""               # … started on another device (the phone)
+        self._stopped: set[str] = set()     # tasks the user stopped here: no more actions
         self._perm_pending: dict[str, asyncio.Future] = {}
         self._perm_requests: dict[str, tuple[str, asyncio.Future]] = {}
         self._denied: set[str] = set()
@@ -935,13 +940,18 @@ class Engine:
                 fut.set_result("deny")
         if not self.task_id or self.task_state in TERMINAL:
             return
-        if self.task_id == self._elsewhere:
-            return                              # the phone's task: its job ends and reports back
+        # Live: Stop did nothing on a task started elsewhere (the phone, the API) — this used
+        # to return here without cancelling it on the server, and computer use carried on.
+        # Whoever started it, Stop on the PC it drives stops it: on the server, and here
+        # (any further screen action for it is refused at once, even mid-turn).
+        self._stopped.add(self.task_id)
         try:
             await self._api("POST", f"/v1/tasks/{self.task_id}/cancel")
         except Exception as e:
-            await self.emit({"type": "error", "message": f"stop: {e}"})
-            return
+            if self.task_id != self._elsewhere:
+                await self.emit({"type": "error", "message": f"stop: {e}"})
+                return
+            log.info("stop: server cancel failed for %s: %s", self.task_id, e)
         # Live: Stop "did nothing" - the server cancelled the task, but the app only learns
         # states from the event stream, which had dropped, so it showed "working" forever.
         # The cancel was accepted: end the task in the app NOW.
@@ -1152,6 +1162,9 @@ class Engine:
         name = str(args.get("action") or "")
         inp = args.get("input") if isinstance(args.get("input"), dict) else {}
         tid = str(args.get("task_id") or "")
+        if tid and tid in self._stopped:
+            # Stopped here: never act for it again, and don't re-adopt it as running.
+            return {"ok": False, "error": "stopped by the user", "halt": True}
         if tid and tid != self.task_id and (not self.task_id or self.task_state in TERMINAL):
             await self.adopt_task(tid, reset=False, via="elsewhere")
         if tid and getattr(self, "_controlling", "") != tid:

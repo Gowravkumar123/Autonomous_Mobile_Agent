@@ -181,8 +181,9 @@ async def long_job_desktop() -> None:
         return {"ok": False, "error": "stopped"}
     n = len(e.ui)
     await e._run_job({"task_id": "T1", "prompt": "build a site"}, deploy)
-    check("prompt" not in e.ui[n] and e.task_state == "FAILED" and len(cancelled) == 2 and not e.api,
-          "its deploy continues in the same place; Stop on the PC stops it")
+    check("prompt" not in e.ui[n] and e.task_state == "FAILED" and len(cancelled) == 2
+          and any("/v1/tasks/T1/cancel" in str(a) for a in e.api),
+          "its deploy continues in the same place; Stop on the PC stops it (and the task)")
 
     e = engine()                                   # the user's own task is open in the app
     e.task_id, e.task_state = "MINE", "RUNNING"

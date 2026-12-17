@@ -406,6 +406,23 @@ async def engine_tests():
     check(not r["ok"] and "isn't allowed on this PC" in r["error"],
           "computer_ask_apps on: a new app from a phone task is refused, never granted remotely")
     e.cfg["computer_ask_apps"] = False
+    # Live: Stop on a task started elsewhere did nothing — no server cancel, and it went on.
+    calls = []
+
+    async def api(method, path, *a, **k):
+        calls.append((method, path))
+        return {"ok": True}
+    e._api = api
+    e.task_id, e.task_state, e._elsewhere = "t9", "RUNNING", "t9"
+    await e.stop_task()
+    check(("POST", "/v1/tasks/t9/cancel") in calls, "Stop cancels a task started elsewhere on the server")
+    e._computer.ran.clear()
+    adopted.clear()
+    r = await e.computer_action({"action": "left_click", "input": {"coordinate": [1, 2]}, "task_id": "t9"})
+    check(not r["ok"] and r.get("halt") and not e._computer.ran and not adopted,
+          "after Stop: its next screen action is refused and it isn't re-adopted as running")
+    r = await e.local_tools.call("pc.run", {"language": "python", "code": "print(1)", "task_id": "t9"})
+    check(not r["ok"] and "stopped" in r["error"], "after Stop: its code doesn't run either")
     e.safety.check_kill = lambda: "STOP file"
     r = await e.computer_action({"action": "screenshot", "task_id": "t9"})
     check(not r["ok"] and r.get("halt"), "kill switch halts computer use")

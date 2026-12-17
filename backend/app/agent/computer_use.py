@@ -221,7 +221,8 @@ class ComputerUseRun:
         self.c.store.publish(self.task.id, "action", label, type="run_code")
         try:
             res = await device.request("tool", timeout=timeout + 15.0, name="pc.run",
-                                       args={"language": lang, "code": code, "timeout_s": timeout})
+                                       args={"language": lang, "code": code, "timeout_s": timeout,
+                                             "task_id": self.task.id})
         except Exception as e:                       # noqa: BLE001
             return {"ok": False, "error": f"the PC didn't answer ({type(e).__name__})"}
         res = res if isinstance(res, dict) else {"ok": False, "error": "bad reply from the PC"}
@@ -303,6 +304,8 @@ class ComputerUseRun:
                     if res.get("halt"):
                         results.append(_result(uid, text=str(res.get("error") or "halted"), error=True))
                         self.messages.append({"role": "user", "content": results})
+                        if task.cancel_requested or "stopped by the user" in str(res.get("error")):
+                            return self._end(TaskState.CANCELLED, "Stopped.", "stopped on the PC")
                         return self._end(TaskState.FAILED, "[FAIL] Stopped on the PC: "
                                          + str(res.get("error") or ""), "halted on the PC")
                     if not res.get("ok"):
