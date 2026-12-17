@@ -82,6 +82,30 @@ def main() -> None:
               "device cannot read another device's task")
         check(c.post(f"/tasks/{t_admin}/cancel", headers=bearer(dev_a)).status_code == 404,
               "device cannot cancel another device's task")
+        # A task someone else started that runs ON this device: the device must be able to
+        # follow it (read, stream, stop) or its app never learns the task finished.
+        t_here = c.post("/tasks", headers=bearer(admin),
+                        json={"prompt": "open camera", "device_id": "phone-A"}).json()["task_id"]
+        check(c.get(f"/tasks/{t_here}", headers=bearer(dev_a)).status_code == 200,
+              "device can read a task that runs on it, even one admin started")
+        try:
+            with c.websocket_connect(f"/v1/tasks/{t_here}/events?token={dev_a}") as ws:
+                ws.close()
+            ok_ws = True
+        except Exception:
+            ok_ws = False
+        check(ok_ws, "device can stream the events of a task that runs on it")
+        check(c.post(f"/tasks/{t_here}/cancel", headers=bearer(dev_a)).status_code == 200,
+              "device can stop a task that runs on it")
+        check(c.get(f"/tasks/{t_admin}", headers=bearer(dev_a)).status_code == 404,
+              "...but still not a task running on another device")
+        try:
+            with c.websocket_connect(f"/v1/tasks/{t_admin}/events?token={dev_a}") as ws:
+                ws.close()
+            leaked = True
+        except Exception:
+            leaked = False
+        check(not leaked, "...nor stream one")
         check(c.post("/voice/tts", json={"text": ""}, headers=bearer(dev_a)).status_code in (200, 503),
               "device token may use voice")
 
