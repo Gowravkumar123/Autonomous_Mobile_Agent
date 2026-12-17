@@ -210,9 +210,8 @@ async def server_side() -> None:
               device_id="desktop-cv", owner="desktop-cv")
     c.store.create(t3)
     await asyncio.wait_for(c.run_task(t3), 20)
-    check(planned == [] and not d.calls and t3.state == TaskState.WAITING_FOR_USER
-          and "Connect Canva" in (t3.summary or ""),
-          "Canva not connected on the PC -> says how to connect it (no blind browser run)")
+    check(planned == [t3.prompt] and "Connect Canva" not in (t3.summary or ""),
+          "Canva not connected on the PC -> the agent does it on screen (no 'connect it first')")
 
 
 async def main() -> None:

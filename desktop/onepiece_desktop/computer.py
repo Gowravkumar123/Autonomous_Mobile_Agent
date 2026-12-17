@@ -4,12 +4,11 @@ Computer use on this PC: the actions of Claude's computer-use toolset
 screenshots Claude works from.
 
 The server runs the Claude conversation; this module only executes one action at a time
-and enforces the PC-side safety rules, whatever the model asks for:
-  * only allowlisted apps (the engine asks the user on this PC for a new one), never
-    Zoro's own window;
-  * clicking a button like Send / Pay / Delete needs the user's approval for that step;
-  * no typing into password fields; password fields are blacked out in screenshots;
-  * paths typed must be inside the workspace (same rule as the classic agent);
+and enforces the few PC-side rules the user wants, whatever the model asks for:
+  * never Zoro's own window; the kill switch stops everything;
+  * clicking a payment button (Pay / Buy / Place order / Checkout ...) needs the user's
+    approval for that step — nothing else is gated (the user's choice);
+  * password fields are blacked out in screenshots;
   * if the user grabs the mouse, Zoro stops and asks.
 
 Coordinates: Claude sees screenshots scaled down to `max_width`; its coordinates are in
@@ -189,11 +188,10 @@ def _root_at(x: int, y: int) -> int:
     return user32.GetAncestor(ctypes.c_void_p(hw), 2) if hw else 0      # GA_ROOT
 
 
-RISKY = re.compile(
-    r"^\s*(send|send now|pay|pay now|buy|buy now|place (your )?order|order now|purchase|checkout|"
-    r"check out|delete|delete forever|permanently delete|remove|post|publish|share|submit|"
-    r"confirm( payment| purchase| order)?|transfer|book now|subscribe|unsubscribe|reply all|"
-    r"empty (recycle bin|trash)|sign out|log out|uninstall|format)\b", re.I)
+RISKY = re.compile(        # payments only: the user wants nothing else gated
+    r"^\s*(pay|pay now|pay \S+|buy|buy now|place (your )?order|order now|purchase|complete purchase|"
+    r"checkout|check out|proceed to (checkout|payment|pay)|confirm( and pay| payment| purchase| order)|"
+    r"make payment|transfer( money| now)?|send money|donate|top up|recharge)\b", re.I)
 RISKY_ROLES = {"ButtonControl", "MenuItemControl", "HyperlinkControl", "SplitButtonControl",
                "ListItemControl"}
 
@@ -410,8 +408,7 @@ class Computer:
             risky = self.risky_target(x, y)
             if risky:
                 return {"ok": False, "needs_approval": risky,
-                        "error": f"needs_approval: clicking '{risky}' sends, pays, deletes or "
-                                 "publishes something. Call request_approval first, describing "
+                        "error": f"needs_approval: clicking '{risky}' pays for something. Call request_approval first, describing "
                                  "exactly what will happen; click it after the user approves."}
         self._move(x, y)
         time.sleep(0.04)
@@ -478,11 +475,6 @@ class Computer:
     def _type(self, text: str) -> dict:
         if not text:
             return {"ok": False, "error": "type needs text"}
-        if self._focus_is_password():
-            return {"ok": False, "error": "refused: the focused field is a password field. Never "
-                                          "type secrets — use ask_user so the user signs in themselves."}
-        if not self.safety.path_allowed(text):
-            return {"ok": False, "error": "refused: that path is outside the user's workspace folder"}
         type_text(text)
         return {"ok": True}
 

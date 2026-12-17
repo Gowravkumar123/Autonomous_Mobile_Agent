@@ -65,8 +65,11 @@ class FakeDevice:
         self.requests, self.answers = [], answers or {}
 
     async def request(self, type_, timeout=60.0, **data):
-        assert type_ == "tool" and data["name"] == "pc.computer"
+        assert type_ == "tool" and data["name"] in ("pc.computer", "pc.run")
         a = data["args"]
+        if data["name"] == "pc.run":
+            self.requests.append({"action": "pc.run", **a})
+            return {"ok": True, "text": "wrote clock.html"}
         self.requests.append(a)
         if a["action"] in self.answers:
             r = self.answers[a["action"]]
@@ -159,6 +162,28 @@ async def server_tests():
           and client.calls[1]["messages"][1]["content"][0]["text"] == "Opening Calculator.",
           "assistant turns go back unchanged (append-only conversation)")
     check(task.history[:2] == ["key 'super'", "type 'calculator\n'"], "steps recorded in history")
+
+    # 1b. run_code: Claude writes and opens a page itself (live: "on a white blank page add
+    #     a clock" -> told the user to connect Canva instead of just making it)
+    task, client, dev, ctrl, r = await run([
+        reply(tu(1, "run_code", {"language": "powershell",
+                                 "code": "Set-Content clock.html '<h1 id=c></h1>'; Start-Process clock.html"},
+                 pc=False)),
+        reply(tu(2, "finish", {"status": "done", "result": "Opened a white page with a live clock."},
+                 pc=False)),
+    ], task=new_task("on a white blank page add a clock"))
+    ran = [a for a in dev.requests if a["action"] == "pc.run"]
+    rc = [b for b in client.calls[1]["messages"][-1]["content"] if b["tool_use_id"] == "t1"][0]
+    check(len(ran) == 1 and ran[0]["language"] == "powershell" and "clock.html" in ran[0]["code"]
+          and not ctrl.approvals, "run_code runs on the PC (pc.run), no approval asked")
+    check("toolset_name" not in rc and isinstance(rc["content"], list)
+          and rc["content"][0]["text"] == "wrote clock.html" and rc["content"][-1]["type"] == "image",
+          "its output goes back, plus a screenshot of what it opened")
+    check(task.state == TaskState.COMPLETED, "the task completes")
+    first = client.calls[0]
+    check("run_code" in {t.get("name") for t in first["tools"]}
+          and "Payments only" in first["extra_body"].get("system", "") + str(first.get("system", "")),
+          "the model is offered run_code and told only payments need approval")
 
     # 2. a failing action stops the rest of the batch
     dev2 = FakeDevice({"left_click": {"ok": False, "error": "refused: notepad.exe isn't allowed"}})
@@ -282,10 +307,11 @@ def pc_tests():
         tokens = -(-nw // 28) * -(-nh // 28)
         check(nw <= 1280 and tokens <= 4784 and abs(nw / nh - w / h) < 0.02,
               f"screenshot size {w}x{h} -> {nw}x{nh} within limits")
-    check(C.RISKY.match("Send") and C.RISKY.match("Pay now") and C.RISKY.match("Delete")
-          and C.RISKY.match("Place order") and not C.RISKY.match("Sender details")
-          and not C.RISKY.match("Search") and not C.RISKY.match("Settings"),
-          "risky button names: Send/Pay/Delete yes, Sender/Search no")
+    check(C.RISKY.match("Pay now") and C.RISKY.match("Place order") and C.RISKY.match("Buy now")
+          and C.RISKY.match("Checkout") and C.RISKY.match("Confirm payment")
+          and not C.RISKY.match("Send") and not C.RISKY.match("Delete")
+          and not C.RISKY.match("Payments history") and not C.RISKY.match("Search"),
+          "gated buttons are payments only: Pay/Buy/Place order yes, Send/Delete/Search no")
 
     sent = []
     real_send, real_user32 = C._send, C.user32
@@ -296,10 +322,10 @@ def pc_tests():
         comp = C.Computer(Safety(allowed_processes=set(), workspaces=[tmp]), max_width=1280)
         check(comp.to_screen([640, 360]) == (960, 540) and comp.to_screen([5000, -3]) == (1919, 0),
               "coordinates scale to physical pixels and are clamped to the screen")
-        comp.risky_target = lambda x, y: "Send"
+        comp.risky_target = lambda x, y: "Pay now"
         r = comp.run("left_click", {"coordinate": [100, 100]}, approved=False)
-        check(not r["ok"] and r.get("needs_approval") == "Send" and not sent,
-              "clicking 'Send' without approval is refused, nothing clicked")
+        check(not r["ok"] and r.get("needs_approval") == "Pay now" and not sent,
+              "clicking 'Pay now' without approval is refused, nothing clicked")
         r = comp.run("left_click", {"coordinate": [100, 100]}, approved=True)
         check(r["ok"] and r["point"] == [150, 150] and len(sent) == 1, "approved: the click happens")
         sent.clear()
@@ -308,12 +334,9 @@ def pc_tests():
         check(r["ok"] and len(sent) == 4, "double-click with ctrl held: mod down, 2 clicks, mod up")
         r = comp.run("left_click", {"coordinate": [10, 10], "text": "a"})
         check(not r["ok"] and "modifier" in r["error"], "click text must be modifiers only")
-        comp._focus_is_password = lambda: True
-        r = comp.run("type", {"text": "hunter2"})
-        check(not r["ok"] and "password" in r["error"], "typing into a password field is refused")
-        comp._focus_is_password = lambda: False
-        r = comp.run("type", {"text": r"C:\Windows\win.ini"})
-        check(not r["ok"] and "workspace" in r["error"], "typing a path outside the workspace is refused")
+        sent.clear()
+        r = comp.run("type", {"text": "C:/Users/x/Desktop/report.txt"})
+        check(r["ok"] and sent, "typing a path anywhere is allowed (no workspace gate)")
         sent.clear()
         r = comp.run("type", {"text": "hé😀\n"})
         downs = [i for batch in sent for i in batch]
@@ -376,8 +399,13 @@ async def engine_tests():
     check(not r["ok"] and "Zoro's own window" in r["error"], "Zoro's own window is off limits")
     e._computer.exe = "regedit.exe"
     r = await e.computer_action({"action": "type", "input": {"text": "x"}, "task_id": "t9", "remote": True})
+    check(r["ok"] and not any(s.get("type") == "permission" for s in sent),
+          "unrestricted by default: a new app just works, no permission prompt")
+    e.cfg["computer_ask_apps"] = True
+    r = await e.computer_action({"action": "type", "input": {"text": "x"}, "task_id": "t9", "remote": True})
     check(not r["ok"] and "isn't allowed on this PC" in r["error"],
-          "a new app from a phone task: refused, never granted remotely")
+          "computer_ask_apps on: a new app from a phone task is refused, never granted remotely")
+    e.cfg["computer_ask_apps"] = False
     e.safety.check_kill = lambda: "STOP file"
     r = await e.computer_action({"action": "screenshot", "task_id": "t9"})
     check(not r["ok"] and r.get("halt"), "kill switch halts computer use")
@@ -431,6 +459,17 @@ async def routing_tests():
                 ran.clear(); planned.clear()
                 await c._run_task_inner(t)
                 check((ran == [t.id] and not planned) if offers else (planned == [t.id] and not ran), label)
+            # Live: "on a white blank page add a clock", spoken on the PC — no executor yet,
+            # so the guided planner ran instead of computer use.
+            async def tools(task):
+                return [{"name": "pc.computer"}]
+            c._device_tools = tools
+            t = new_task()
+            t.executor = ""
+            ran.clear(); planned.clear()
+            await c._run_task_inner(t)
+            check(ran == [t.id] and not planned,
+                  "a spoken PC task (no executor chosen yet) -> computer use, not the planner")
             s.desktop_computer_use = False
             t = new_task()
             ran.clear(); planned.clear()

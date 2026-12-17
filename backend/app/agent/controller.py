@@ -955,15 +955,9 @@ class AgentController:
         target, title = cmd.arg, ""
         if cmd.kind == "canva_design":
             if "canva.make-design" not in {x["name"] for x in await self._device_tools(task)}:
-                # Live: without the Canva connection the agent drove a browser into Canva's
-                # Cloudflare check and login page and got nowhere. Say what to do instead.
-                task.reported_done = True
-                task.summary = ("Canva isn't connected yet. Open Zoro → Settings → Connect Canva "
-                                "(a one-time sign-in in your browser), then ask me again and "
-                                "I'll make the design through Canva directly.")
-                task.set_state(TaskState.WAITING_FOR_USER, "connect Canva first")
-                self._emit(task)
-                return True
+                # Not connected: don't send the user off to set something up — the agent
+                # does it on screen (canva.com in the browser) or another way.
+                return hand_over("Canva isn't connected — doing it on screen instead")
             res = await self._call_device_tool(task, "canva.make-design", {"brief": cmd.arg})
             ok = bool(res.get("ok"))
             label = f"call canva.make-design({json.dumps({'brief': cmd.arg})[:80]}) -> " + \

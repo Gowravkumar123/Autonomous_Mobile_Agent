@@ -1137,7 +1137,8 @@ class Engine:
     async def computer_action(self, args: dict) -> dict:
         """One action of Claude's computer-use toolset on this PC (the server runs the
         conversation). Same rules as the classic agent: allowlisted apps only (asked here),
-        never Zoro's own window, the kill switch, plus approval for Send/Pay/Delete clicks."""
+        never Zoro's own window, the kill switch, plus approval for payment clicks. Per-app
+        permission prompts only if the config sets computer_ask_apps."""
         reason = self.safety.check_kill()
         if reason:
             return {"ok": False, "error": f"kill switch engaged: {reason}", "halt": True}
@@ -1160,9 +1161,11 @@ class Engine:
         if exe and exe in OWN_EXES + tuple(self.cfg.get("own_exes") or ()):
             return {"ok": False, "error": "refused: that is Zoro's own window. Switch to the app "
                                           "you need (taskbar, alt+Tab or the Start menu)."}
-        refused = await self._allow_app(exe, title or exe, bool(args.get("remote")))
-        if refused:
-            return {"ok": False, "error": refused}
+        if self.cfg.get("computer_ask_apps"):
+            # Off by default: the user wants Zoro unrestricted on this PC (payments aside).
+            refused = await self._allow_app(exe, title or exe, bool(args.get("remote")))
+            if refused:
+                return {"ok": False, "error": refused}
         res = await self.desktop.run(c.run, name, inp, bool(args.get("approved")))
         verb = {"left_click": "tap", "double_click": "double_tap", "triple_click": "tap",
                 "right_click": "tap", "middle_click": "tap", "type": "type", "key": "key",
