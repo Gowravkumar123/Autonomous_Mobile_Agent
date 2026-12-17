@@ -1850,8 +1850,13 @@ class AgentController:
         user = (f"GOAL: {task.goal}\nPLAN STEP NOW: "
                 f"{task.plan[min(task.plan_step, len(task.plan) - 1)] if task.plan else '-'}\n"
                 f"APP: {screen.app_package}")
+        from ..config import get_settings
+        # Cost: describing the screen is a vision read, not a decision — Groq's vision
+        # model does it (live: this call was ~half of a task's Claude tokens).
+        fast = getattr(self.llm, "complete_json_fast", None) if get_settings().look_on_fast else None
+        call = fast or self.llm.complete_json
         try:
-            data = await asyncio.wait_for(self.llm.complete_json(
+            data = await asyncio.wait_for(call(
                 LOOK_SYSTEM, user, temperature=0.0, max_tokens=500, image_b64=image,
                 real_only=True), 12)
         except Exception as e:                           # noqa: BLE001

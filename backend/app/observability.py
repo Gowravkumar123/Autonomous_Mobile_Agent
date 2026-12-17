@@ -42,6 +42,11 @@ log = logging.getLogger("agent.observability")
 DEFAULT_PRICES: dict[str, tuple[float, float]] = {
     "openai/gpt-oss-120b": (0.15, 0.75),
     "openai/gpt-oss-20b": (0.10, 0.50),
+    # Claude list prices (Anthropic API; cache reads are cheaper, so this is an upper bound).
+    "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-sonnet-5": (2.00, 10.00),
+    "claude-opus-5-5": (4.00, 20.00),
+    "claude-haiku-5-5": (0.10, 0.50),
 }
 
 TRACE_CONTENT = False

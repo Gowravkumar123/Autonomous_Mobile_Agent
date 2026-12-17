@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     research_enabled: bool = True   # research a how-to before UI tasks (strategist)
     quick_done_check: bool = True   # freefall: a cheap (fast-model) 'already done?' check runs
                                     # beside each step decision; ends finished tasks early
+    # Cost: the per-step screen description (vision) and the research guide run on the
+    # fast Groq chain instead of Claude; Claude keeps the step decisions and replanning.
+    look_on_fast: bool = True
+    research_on_fast: bool = True
     history_in_prompt: int = 12     # with element names + outcomes; 6 bare refs caused repeat loops
     # Groq voice models for the assistant (same GROQ_API_KEY).
     groq_tts_model: str = "canopylabs/orpheus-v1-english"   # playai-tts was decommissioned

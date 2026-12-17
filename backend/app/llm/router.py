@@ -96,6 +96,15 @@ class LLMRouter(LLMProvider):
     async def complete_json_fast(self, system: str, user: str, **kw) -> dict:
         return extract_json(await self._run(self.fast_chain, system, user, json_mode=True, **kw))
 
+    # Groq chain at THINKING effort/budget (research guide when RESEARCH_ON_FAST): depth
+    # without spending Claude credits on a how-to write-up.
+    async def complete_json_think_fast(self, system: str, user: str, **kw) -> dict:
+        from ..config import get_settings
+        s = get_settings()
+        kw["max_tokens"] = max(int(kw.get("max_tokens") or 0), s.think_max_tokens)
+        kw.setdefault("reasoning_effort", s.think_reasoning_effort)
+        return extract_json(await self._run(self.fast_chain, system, user, json_mode=True, **kw))
+
     # THINKING path: research, planning, replanning, playbooks — the calls where depth pays.
     # Same gpt-oss model at a higher reasoning effort (low effort there was backwards: the
     # agent's hardest decisions got the least thought). Hidden reasoning tokens count

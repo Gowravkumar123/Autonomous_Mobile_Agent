@@ -164,7 +164,10 @@ async def research(task: Task, llm) -> str:
             f"USER REQUEST: {task.prompt}\n"
             + (f"CONTEXT: {task.context}\n" if task.context else "")
             + (f"WEB SEARCH RESULTS:\n{web}\n" if web else "WEB SEARCH: unavailable — use your knowledge.\n"))
-    data = await _think(llm, RESEARCH_SYSTEM, user, temperature=0.2, max_tokens=1400)
+    from ..config import get_settings
+    fast = getattr(llm, "complete_json_think_fast", None) if get_settings().research_on_fast else None
+    data = await (fast(RESEARCH_SYSTEM, user, temperature=0.2, max_tokens=1400) if fast
+                  else _think(llm, RESEARCH_SYSTEM, user, temperature=0.2, max_tokens=1400))
     guide = _clip(str(data.get("guide") or ""), GUIDE_MAX)
     if guide:
         task.log("note", "research: guide written" + (" (web + model)" if web else " (model)"),
