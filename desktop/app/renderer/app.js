@@ -36,9 +36,11 @@
   let badgeOn = localStorage.getItem('badge') !== 'off', badgeTimer = null;
   function badge(state, text) {
     clearTimeout(badgeTimer);
-    window.zoro.badge({ state: badgeOn ? state : 'idle', text: text || '' });
+    const task = current && current.head ? current.head.querySelector('.task-title').textContent : '';
+    window.zoro.badge({ state, text: text || '', task: state === 'idle' ? '' : task,
+                        running: !!running(), enabled: badgeOn });
     if (state === 'done' || state === 'error')            // land, then get out of the way
-      badgeTimer = setTimeout(() => window.zoro.badge({ state: 'idle' }), 5000);
+      badgeTimer = setTimeout(() => window.zoro.badge({ state: 'idle', running: false, enabled: badgeOn }), 6000);
   }
   const short = (t, n = 34) => { t = String(t || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
   function send(msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); }
@@ -314,6 +316,7 @@
   const VERBS = { tap: 'Click', tap_xy: 'Click', double_tap: 'Double-click', type: 'Type', enter: 'Enter', scroll: 'Scroll',
                   swipe: 'Scroll', open_app: 'Open', wait: 'Wait', back: 'Back' };
   function onStep(ev) {
+    if (ev.point) window.zoro.point(ev.point);       // fly Zoro's pointer to the spot
     if (ev.kind === 'action') addStep(VERBS[ev.action] || ev.action || 'Step', ev.text);
     else if (ev.text && !/^(OCR|validate|scroll had)/i.test(ev.text)) addStep('', ev.text);
   }
@@ -619,7 +622,14 @@
   $('badgeToggle').addEventListener('change', (e) => {
     badgeOn = e.target.checked;
     localStorage.setItem('badge', badgeOn ? 'on' : 'off');
-    if (!badgeOn) window.zoro.badge({ state: 'idle' });
+    window.zoro.badge({ state: 'idle', enabled: badgeOn });
+  });
+  window.zoro.badge({ state: 'idle', enabled: badgeOn });
+
+  // Typed into the corner box: same as the prompt bar (a new task, or guidance mid-task).
+  window.zoro.onDockSubmit((text) => {
+    $('prompt').value = text;
+    $('composer').requestSubmit();
   });
   let useCode = false;
   $('useCodeBtn').addEventListener('click', () => {

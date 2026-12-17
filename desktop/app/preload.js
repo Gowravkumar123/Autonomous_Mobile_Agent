@@ -21,4 +21,6 @@ contextBridge.exposeInMainWorld('zoro', {
   // The floating status badge (a separate, never-focused window).
   badge: (s) => ipcRenderer.send('badge', s),
   onBadgeStop: (cb) => ipcRenderer.on('badge-stop', () => cb()),
+  point: (pt) => ipcRenderer.send('point', pt),
+  onDockSubmit: (cb) => ipcRenderer.on('dock-submit', (_e, t) => cb(t)),
 });

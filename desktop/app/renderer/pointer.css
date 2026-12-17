@@ -1,0 +1,18 @@
+/* The pointer: a Zoro-green teardrop; its sharp corner (top-left) is the exact spot. */
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+.drop { position: absolute; left: 10px; top: 10px; width: 34px; height: 34px; border-radius: 0 50% 50% 50%;
+        background: #5fd38d; box-shadow: 0 0 0 2px #0f1311, 0 0 14px rgba(95, 211, 141, .65), 0 4px 10px rgba(0,0,0,.45);
+        overflow: hidden; display: grid; place-items: center; }
+.drop img { width: 28px; height: 28px; border-radius: 50%; margin: 3px 0 0 3px; }
+.ripple { position: absolute; left: -10px; top: -10px; width: 40px; height: 40px; border-radius: 50%;
+          border: 3px solid #5fd38d; opacity: 0; transform: translate(10px, 10px); }
+.ripple.go { animation: ripple .7s ease-out; }
+@keyframes ripple { from { transform: translate(10px, 10px) scale(.3); opacity: .9; } to { transform: translate(10px, 10px) scale(1.6); opacity: 0; } }
+.listening .drop::after { content: ""; position: absolute; inset: 0; border-radius: inherit; animation: pulse 1.2s ease-in-out infinite;
+                          box-shadow: inset 0 0 0 3px rgba(255,255,255,.6); }
+@keyframes pulse { 50% { opacity: .2; } }
+.thinking .drop { animation: think 1.4s ease-in-out infinite; }
+@keyframes think { 50% { filter: brightness(1.35); } }
+.paused .drop { background: #f2c14e; box-shadow: 0 0 0 2px #0f1311, 0 0 14px rgba(242,193,78,.6); }
+.error .drop { background: #ff6b6b; box-shadow: 0 0 0 2px #0f1311, 0 0 14px rgba(255,107,107,.6); }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }

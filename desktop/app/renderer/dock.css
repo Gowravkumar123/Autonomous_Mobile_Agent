@@ -1,0 +1,62 @@
+/* Corner dock: a round Zoro face bottom-right; it opens into a small type/talk box. */
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none;
+             font: 13.5px/1.35 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #e9efeb; }
+svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+kbd { font: 11px ui-monospace, Consolas, monospace; border: 1px solid #34403a; border-radius: 4px; padding: 0 4px; color: #a6b2ab; }
+button { font: inherit; cursor: pointer; }
+.corner { position: absolute; right: 10px; bottom: 10px; display: flex; align-items: center; gap: 8px; }
+.face { position: relative; width: 54px; height: 54px; padding: 0; border: 0; border-radius: 50%; background: none; flex: none;
+        box-shadow: 0 0 0 2px #5fd38d, 0 0 16px rgba(95, 211, 141, .5), 0 6px 18px rgba(0,0,0,.5); transition: transform .15s; }
+.face:hover { transform: scale(1.06); }
+.face img { width: 100%; height: 100%; border-radius: 50%; display: block; }
+.mark { position: absolute; right: -3px; bottom: -3px; width: 18px; height: 18px; border-radius: 50%; display: none;
+        place-items: center; font-size: 11px; font-weight: 700; color: #07130c; background: #5fd38d; border: 2px solid #0f1311; }
+.pill { display: none; align-items: center; gap: 8px; height: 32px; padding: 0 13px; border-radius: 999px; cursor: pointer;
+        background: rgba(22, 27, 24, .96); border: 1px solid #2f3a34; box-shadow: 0 6px 18px rgba(0,0,0,.45);
+        white-space: nowrap; max-width: 230px; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #5fd38d; flex: none; }
+body:not(.idle):not(.open) .pill { display: inline-flex; }
+
+/* the open box */
+.panel { position: absolute; right: 10px; bottom: 76px; width: 360px; box-sizing: border-box; padding: 12px;
+         background: rgba(20, 25, 22, .98); border: 1px solid #2f3a34; border-radius: 16px;
+         box-shadow: 0 16px 40px rgba(0,0,0,.55); display: none; gap: 10px; flex-direction: column; }
+body.open .panel { display: flex; }
+.head { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.head .status { flex: 1; color: #c9d4ce; }
+.link { border: 0; background: none; color: #5fd38d; padding: 2px 4px; font-weight: 600; }
+.now { display: none; flex-wrap: wrap; align-items: center; gap: 4px 10px; background: #1b211e; border: 1px solid #2a332e;
+       border-radius: 12px; padding: 9px 11px; }
+.now.show { display: flex; }
+.now .task { font-weight: 700; flex: 1 1 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now .step { flex: 1; color: #8d9a93; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stop { display: inline-flex; align-items: center; gap: 6px; padding: 3px 11px; border-radius: 999px; border: 1px solid #34403a;
+        background: #222a26; color: #e9efeb; font-weight: 700; font-size: 12.5px; }
+.stop span { width: 9px; height: 9px; border-radius: 2px; background: #ff6b6b; }
+.stop[hidden] { display: none; }
+.ask { display: flex; align-items: center; gap: 8px; background: #161b18; border: 1px solid #2f3a34; border-radius: 12px; padding: 6px; }
+.ask:focus-within { border-color: #3f6b50; }
+.ask input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: #e9efeb; font: inherit; font-size: 14.5px; padding: 6px 2px; }
+.mic { width: 36px; height: 36px; border-radius: 50%; border: 2px solid #5fd38d; background: transparent; color: #5fd38d;
+       display: grid; place-items: center; padding: 0; flex: none; position: relative; }
+.send { width: 34px; height: 34px; border-radius: 10px; border: 0; background: #5fd38d; color: #07130c; display: grid; place-items: center; padding: 0; flex: none; }
+.hint { color: #6f7c75; font-size: 11.5px; }
+
+/* states */
+.listening .mic { background: #5fd38d; color: #07130c; }
+.listening .face::before, .listening .face::after, .listening .mic::after { content: ""; position: absolute; inset: -6px; border-radius: 50%;
+        border: 2px solid #5fd38d; animation: ring 1.5s ease-out infinite; pointer-events: none; }
+.listening .face::after { animation-delay: .75s; }
+@keyframes ring { from { transform: scale(.9); opacity: .8; } to { transform: scale(1.45); opacity: 0; } }
+.thinking .pill span:last-child { background: linear-gradient(90deg, #8d9a93 0%, #ffffff 40%, #8d9a93 80%); background-size: 200% 100%;
+        -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 1.6s linear infinite; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.working .face { animation: bob 1.2s ease-in-out infinite; }
+@keyframes bob { 50% { transform: translateY(-3px); } }
+.paused .face { box-shadow: 0 0 0 2px #f2c14e, 0 0 16px rgba(242,193,78,.5), 0 6px 18px rgba(0,0,0,.5); }
+.paused .dot { background: #f2c14e; } .paused .mark { display: grid; background: #f2c14e; }
+.error .face { box-shadow: 0 0 0 2px #ff6b6b, 0 0 16px rgba(255,107,107,.5), 0 6px 18px rgba(0,0,0,.5); animation: shake .45s ease; }
+.error .dot { background: #ff6b6b; } .error .mark { display: grid; background: #ff6b6b; }
+@keyframes shake { 20% { transform: translateX(-5px); } 40% { transform: translateX(5px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(2px); } }
+.done .mark { display: grid; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }

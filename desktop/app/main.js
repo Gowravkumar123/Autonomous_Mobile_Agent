@@ -93,6 +93,7 @@ function createWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, nodeIntegration: false, sandbox: true,
+      backgroundThrottling: false,      // voice + the dock keep working while it's hidden
     },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
@@ -107,9 +108,6 @@ function createWindow() {
   // Links open in the user's browser, never inside the app.
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
-  // The badge is for when Zoro's window isn't in front; hide it while you look at Zoro.
-  win.on('focus', () => { if (badgeWin && !badgeWin.isDestroyed()) badgeWin.hide(); });
-  win.on('blur', () => syncBadge());
   win.on('close', (e) => {
     if (!quitting) {                                     // keep running in the tray
       e.preventDefault();
@@ -119,45 +117,152 @@ function createWindow() {
   });
 }
 
-// ---------------------------------------------------------------------------- badge
-// A small always-on-top status badge (bottom-right): listening / thinking / working /
-// needs you / error / done. Transparent, never focusable, never shown in tests.
-let badgeWin = null, badgeState = { state: 'idle' };
-const BADGE_W = 300, BADGE_H = 72;
-function badgeAllowed() { return !process.env.ZORO_OFFSCREEN && !process.env.ZORO_HIDDEN; }
-function placeBadge() {
-  const wa = screen.getPrimaryDisplay().workArea;
-  badgeWin.setBounds({ x: wa.x + wa.width - BADGE_W - 12, y: wa.y + wa.height - BADGE_H - 12,
-                       width: BADGE_W, height: BADGE_H });
-}
-function ensureBadge() {
-  if (badgeWin && !badgeWin.isDestroyed()) return badgeWin;
-  badgeWin = new BrowserWindow({
-    width: BADGE_W, height: BADGE_H, frame: false, transparent: true, resizable: false,
-    movable: false, minimizable: false, maximizable: false, fullscreenable: false,
-    skipTaskbar: true, focusable: false, alwaysOnTop: true, show: false, hasShadow: false,
-    webPreferences: { preload: path.join(__dirname, 'badge-preload.js'),
-                      contextIsolation: true, nodeIntegration: false, sandbox: true },
+// ---------------------------------------------------------------------------- overlays
+// Two small always-on-top windows (never in tests):
+//  * the DOCK: Zoro's face in the bottom-right corner; click it or press Ctrl+Alt+Space to
+//    type or talk. It shows what Zoro is doing and can stop it.
+//  * the POINTER: a click-through Zoro teardrop beside your cursor while Zoro is busy; it
+//    flies to the spot Zoro clicks or types into on your screen.
+let dockWin = null, pointerWin = null, overlayState = { state: 'idle' }, dockOpen = false;
+let overlaysOn = true;
+const DOCK = { w: 400, h: 84, openH: 330 };
+const PTR = 80, PTR_TIP = 10;            // pointer window size; its tip sits at (10, 10)
+const overlaysAllowed = () => !process.env.ZORO_OFFSCREEN && !process.env.ZORO_HIDDEN && overlaysOn;
+const alive = (w) => w && !w.isDestroyed();
+
+function overlayWindow(file, extra) {
+  const w = new BrowserWindow({
+    frame: false, transparent: true, resizable: false, movable: false, minimizable: false,
+    maximizable: false, fullscreenable: false, skipTaskbar: true, focusable: false,
+    alwaysOnTop: true, show: false, hasShadow: false, ...extra,
+    webPreferences: { preload: path.join(__dirname, 'overlay-preload.js'),
+                      contextIsolation: true, nodeIntegration: false, sandbox: true,
+                      backgroundThrottling: false },
   });
-  badgeWin.setAlwaysOnTop(true, 'floating');
-  badgeWin.setIgnoreMouseEvents(false);
-  badgeWin.loadFile(path.join(__dirname, 'renderer', 'badge.html'));
-  badgeWin.webContents.on('will-navigate', (e) => e.preventDefault());
-  badgeWin.webContents.on('did-finish-load', () => badgeWin.webContents.send('badge-state', badgeState));
-  placeBadge();
-  return badgeWin;
+  w.setAlwaysOnTop(true, 'screen-saver');
+  w.loadFile(path.join(__dirname, 'renderer', file));
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
+  return w;
 }
-function syncBadge() {
-  if (!badgeAllowed()) return;
-  const active = badgeState.state && badgeState.state !== 'idle';
-  const zoroInFront = win && win.isVisible() && win.isFocused();
-  if (!active || zoroInFront) { if (badgeWin && !badgeWin.isDestroyed()) badgeWin.hide(); return; }
-  const b = ensureBadge();
-  b.webContents.send('badge-state', badgeState);
-  if (!b.isVisible()) { placeBadge(); b.showInactive(); }
+
+function placeDock() {
+  const wa = screen.getPrimaryDisplay().workArea;
+  const h = dockOpen ? DOCK.openH : DOCK.h;
+  dockWin.setBounds({ x: wa.x + wa.width - DOCK.w - 6, y: wa.y + wa.height - h - 6, width: DOCK.w, height: h });
 }
-ipcMain.on('badge', (_e, s) => { badgeState = { state: (s && s.state) || 'idle', text: (s && s.text) || '' };
-                                 syncBadge(); });
+function ensureDock() {
+  if (!overlaysAllowed()) { if (alive(dockWin)) dockWin.hide(); return null; }
+  if (!alive(dockWin)) {
+    dockWin = overlayWindow('dock.html', { width: DOCK.w, height: DOCK.h });
+    dockWin.setIgnoreMouseEvents(true, { forward: true });     // transparent parts click through
+    dockWin.webContents.on('did-finish-load', () => dockWin.webContents.send('overlay-state', overlayState));
+    dockWin.on('blur', () => { if (dockOpen) setDockOpen(false); });
+    placeDock();
+  }
+  if (!dockWin.isVisible()) dockWin.showInactive();
+  return dockWin;
+}
+function setDockOpen(on) {
+  const d = ensureDock();
+  if (!d) return;
+  dockOpen = !!on;
+  placeDock();
+  d.webContents.send('dock-expand', dockOpen);
+  if (dockOpen) {                        // typing needs keyboard focus — only when asked
+    d.setIgnoreMouseEvents(false);
+    d.setFocusable(true);
+    d.show();
+    d.focus();
+  } else {
+    d.setFocusable(false);
+    d.setIgnoreMouseEvents(true, { forward: true });
+  }
+}
+
+// ---- pointer: follows the cursor while busy; flies to action points ----
+let ptrPos = null, ptrFlight = null, ptrHoldUntil = 0, ptrTimer = null, ptrHideTimer = null;
+function ensurePointer() {
+  if (!alive(pointerWin)) {
+    pointerWin = overlayWindow('pointer.html', { width: PTR, height: PTR });
+    pointerWin.setIgnoreMouseEvents(true);                     // never in the way of clicks
+  }
+  return pointerWin;
+}
+function movePointer(x, y) {
+  ptrPos = { x, y };
+  pointerWin.setBounds({ x: Math.round(x - PTR_TIP), y: Math.round(y - PTR_TIP), width: PTR, height: PTR });
+}
+function pointerTick() {
+  if (!alive(pointerWin) || !pointerWin.isVisible()) return;
+  const now = Date.now();
+  if (ptrFlight) {                       // ease toward the target
+    const f = Math.min(1, (now - ptrFlight.t0) / ptrFlight.ms), e = 1 - Math.pow(1 - f, 3);
+    movePointer(ptrFlight.from.x + (ptrFlight.to.x - ptrFlight.from.x) * e,
+                ptrFlight.from.y + (ptrFlight.to.y - ptrFlight.from.y) * e);
+    if (f >= 1) {
+      ptrFlight = null;
+      ptrHoldUntil = now + 1400;          // stay on the spot a moment, ripple
+      pointerWin.webContents.send('pointer', { click: true });
+    }
+    return;
+  }
+  if (now < ptrHoldUntil) return;
+  const c = screen.getCursorScreenPoint();  // otherwise: sit beside the user's cursor
+  const tx = c.x + 16, ty = c.y + 18;
+  const p = ptrPos || { x: tx, y: ty };
+  movePointer(p.x + (tx - p.x) * 0.35, p.y + (ty - p.y) * 0.35);
+}
+function showPointer(state) {
+  clearTimeout(ptrHideTimer);
+  if (!overlaysAllowed()) return hidePointer();
+  const w = ensurePointer();
+  w.webContents.send('pointer', { state });
+  if (!w.isVisible()) {
+    const c = screen.getCursorScreenPoint();
+    movePointer(c.x + 16, c.y + 18);
+    w.showInactive();
+  }
+  if (!ptrTimer) ptrTimer = setInterval(pointerTick, 16);
+}
+function hidePointer() {
+  clearInterval(ptrTimer); ptrTimer = null; ptrFlight = null;
+  if (alive(pointerWin)) pointerWin.hide();
+}
+function pointAt(pt) {                   // pt: physical screen pixels from the engine
+  if (!overlaysAllowed() || !Array.isArray(pt)) return;
+  let to = { x: pt[0], y: pt[1] };
+  try { if (process.platform === 'win32') to = screen.screenToDipPoint(to); } catch { /* keep */ }
+  showPointer(overlayState.state === 'idle' ? 'working' : overlayState.state);
+  ptrFlight = { from: ptrPos || to, to, t0: Date.now(), ms: 420 };
+}
+
+function syncOverlays() {
+  const d = ensureDock();
+  if (d) d.webContents.send('overlay-state', overlayState);
+  const st = overlayState.state;
+  if (['listening', 'thinking', 'working', 'paused'].includes(st)) showPointer(st);
+  else if (st === 'done' || st === 'error') {
+    if (alive(pointerWin) && pointerWin.isVisible()) pointerWin.webContents.send('pointer', { state: st });
+    clearTimeout(ptrHideTimer);
+    ptrHideTimer = setTimeout(hidePointer, 2500);
+  } else hidePointer();
+}
+ipcMain.on('badge', (_e, s) => {
+  s = s || {};
+  if (typeof s.enabled === 'boolean') {
+    overlaysOn = s.enabled;
+    if (!overlaysOn) { hidePointer(); if (alive(dockWin)) dockWin.hide(); }
+  }
+  overlayState = { state: s.state || 'idle', text: s.text || '', task: s.task || '', running: !!s.running };
+  syncOverlays();
+});
+ipcMain.on('point', (_e, pt) => pointAt(pt));
+ipcMain.on('dock-hover', (_e, on) => {
+  if (alive(dockWin) && !dockOpen) dockWin.setIgnoreMouseEvents(!on, { forward: true });
+});
+ipcMain.on('dock-expand', (_e, on) => setDockOpen(on));
+ipcMain.on('dock-submit', (_e, text) => send('dock-submit', text));
+ipcMain.on('dock-talk', () => send('command', { type: 'talk' }));
 ipcMain.on('badge-open', () => showWindow());
 ipcMain.on('badge-stop', () => send('badge-stop'));
 
@@ -327,6 +432,10 @@ app.whenReady().then(() => {
   globalShortcut.register('Control+Alt+Escape', () => send('command', { type: 'kill' }));
   // Talk to Zoro from anywhere (no wake word needed).
   globalShortcut.register('Control+Alt+Z', () => send('command', { type: 'talk' }));
+  // Type to Zoro from anywhere: opens the corner box.
+  globalShortcut.register('Control+Alt+Space', () => setDockOpen(!dockOpen));
+  ensureDock();
+  screen.on('display-metrics-changed', () => { if (alive(dockWin)) placeDock(); });
 });
 app.on('before-quit', () => { quitting = true; });
 app.on('will-quit', () => {

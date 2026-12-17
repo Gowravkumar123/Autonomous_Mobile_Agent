@@ -879,6 +879,39 @@ class WindowsDesktop:
         except Exception as e:
             return {"ok": False, "error": f"{t} failed: {str(e)[:160]}"}
 
+    def pointer_target(self, a: dict) -> list[int] | None:
+        """Where on the screen this action lands (physical px), for Zoro's on-screen pointer
+        — only when that spot is really visible to the user (the target window is the one
+        under it: not covered, minimized, or on Zoro's own virtual desktop)."""
+        t = a.get("type")
+        if self.web_active or t not in ("tap", "double_tap", "type", "enter", "scroll", "tap_xy"):
+            return None
+        try:
+            win = self._target()
+            if win is None:
+                return None
+            hwnd = win.NativeWindowHandle
+            if t in ("tap_xy", "double_tap") and a.get("x") is not None and a.get("y") is not None:
+                r = win.BoundingRectangle
+                x, y = r.left + float(a["x"]) * r.width(), r.top + float(a["y"]) * r.height()
+            else:
+                b = (self._meta.get(a.get("ref")) or {}).get("bounds")
+                if not b and t in ("type", "enter") and getattr(self, "_last_edit", None) is not None:
+                    lr = self._last_edit.BoundingRectangle
+                    b = [lr.left, lr.top, lr.right, lr.bottom]
+                if not b or b[2] <= b[0] or b[3] <= b[1]:
+                    return None
+                x, y = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+            x, y = int(x), int(y)
+            if user32.IsIconic(hwnd):
+                return None
+            under = user32.GetAncestor(ctypes.c_void_p(user32.WindowFromPoint(wt.POINT(x, y))), 2)
+            if under != hwnd and exe_of_pid(_pid_of(under)) not in self.own_exes:
+                return None
+            return [x, y]
+        except Exception:
+            return None
+
     def _settled(self) -> dict:
         """freefall's settle check: instead of a fixed pause, wait until the window stops
         changing (two identical thumbnails 150 ms apart), up to 1.5 s. Fast screens move

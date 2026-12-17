@@ -1040,9 +1040,16 @@ class Engine:
     async def _gate(self, action: dict | None) -> str:
         """Before Zoro observes/acts: is the app it would touch allowed? If not, ask."""
         if action is not None:
-            await self.emit({"type": "step", "task_id": self.task_id, "kind": "action",
-                             "action": action.get("type"),
-                             "text": (action.get("thought") or action.get("type") or "")[:300]})
+            ev = {"type": "step", "task_id": self.task_id, "kind": "action",
+                  "action": action.get("type"),
+                  "text": (action.get("thought") or action.get("type") or "")[:300]}
+            try:      # where it lands on screen: the app flies Zoro's pointer there
+                point = await self.desktop.run(self.desktop.pointer_target, action)
+            except Exception:
+                point = None
+            if point:
+                ev["point"] = point
+            await self.emit(ev)
         if action is not None and action.get("type") == "open_app":
             exe = await self.desktop.run(self.desktop.app_for_open, action.get("text") or "")
             title = action.get("text") or exe
