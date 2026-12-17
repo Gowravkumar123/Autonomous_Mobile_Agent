@@ -96,6 +96,18 @@ def _untyped_quotes(task: Task) -> list[str]:
     return [q for q in dict.fromkeys(quoted) if q.lower() not in typed]
 
 
+_NAMES_APP = re.compile(r"\b(open|launch|start|go to)\b|\busing (the )?\w+|\bin (the )?\w+ app\b", re.I)
+_UI_STEP = ("open app ", "tap ", "type ", "double-tap ", "scroll ")
+
+
+def _skipped_the_app(task: Task) -> bool:
+    """The user named an app to do it in ('open Calculator and calculate 12 times 8'),
+    but the agent hasn't touched the screen at all (live: it just answered '96')."""
+    if task.executor == "api" or not _NAMES_APP.search(task.prompt or ""):
+        return False
+    return not any(h.startswith(_UI_STEP) for h in task.history)
+
+
 def _is_go_no_go(action: AgentAction) -> bool:
     """A two-option 'proceed or not?' question (e.g. 'Save note' / 'Cancel')."""
     opts = [o.strip() for o in (action.options or []) if o and o.strip()]
@@ -559,6 +571,14 @@ def build_react_graph(controller):
                     "that text is already on screen, it may belong to an EXISTING design/file "
                     "of the user — not new work. Make sure it is in the item YOU created in "
                     "this task (type it there), then report done.")}
+            if _skipped_the_app(task) and not any(
+                    e.kind == "note" and e.detail.startswith("challenged done: app skipped")
+                    for e in task.events):
+                task.log("note", "challenged done: app skipped")
+                return {"status": "run", "pending_validate": False, "next_feedback": (
+                    "NOT DONE YET: the user asked you to do this IN AN APP on their screen, and "
+                    "you haven't opened or used it. Knowing the answer is not enough — they want "
+                    "to SEE it done there. Open the app (open_app) and do the steps in it.")}
             last = task.history[-1] if task.history else ""
             if task.executor != "api" and last.endswith("-> no visible change") and not any(
                     e.kind == "note" and e.detail.startswith("challenged done: no change")
