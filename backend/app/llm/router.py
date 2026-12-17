@@ -1,5 +1,8 @@
 """
-LLM router — Groq (gpt-oss) first, heuristic mock as the last-resort fallback.
+LLM router — hybrid. With ANTHROPIC_API_KEY: Claude (Sonnet) first for the agent's
+thinking (complete / complete_json / complete_json_think), Groq for the fast path (voice
+brain, intent, queries, compaction) and as Claude's fallback. Without it: Groq first.
+Heuristic mock as the last-resort fallback.
 
 Gemini is only used if explicitly enabled (USE_GEMINI=true); by default it is OFF because
 its free tier is too slow for a real-time per-step action loop. The agent runs on Groq's
@@ -11,6 +14,7 @@ import logging
 
 from ..config import Settings
 from .base import LLMError, LLMProvider, extract_json
+from .claude_provider import ClaudeProvider
 from .gemini_provider import GeminiProvider
 from .groq_provider import GroqProvider
 from .mock_provider import MockProvider
@@ -24,6 +28,13 @@ class LLMRouter(LLMProvider):
     def __init__(self, settings: Settings):
         self.chain: list[LLMProvider] = []        # capable model: per-step action loop
         self.fast_chain: list[LLMProvider] = []   # cheaper model: intent + planning
+        self.think_chain: list[LLMProvider] = []  # plans / replans / research
+        self.think_effort = settings.anthropic_think_effort
+        if settings.has_anthropic:
+            claude = ClaudeProvider(settings.anthropic_api_key, settings.anthropic_model,
+                                    settings.anthropic_effort, settings.anthropic_fallbacks)
+            self.chain.append(claude)
+            self.think_chain.append(claude)
         if settings.has_groq:
             self.chain.append(GroqProvider(settings.groq_api_key, settings.groq_model,
                                            settings.groq_vision_model))
@@ -34,11 +45,14 @@ class LLMRouter(LLMProvider):
             gem = GeminiProvider(settings.gemini_api_key, settings.gemini_model)
             self.chain.append(gem)
             self.fast_chain.append(gem)
+        self.think_chain.extend(p for p in self.fast_chain if p not in self.think_chain)
         self.chain.append(MockProvider())       # never fully down
         self.fast_chain.append(MockProvider())
-        log.info("LLM chain: %s | fast: %s",
+        self.think_chain.append(MockProvider())
+        log.info("LLM chain: %s | fast: %s | think: %s",
                  " -> ".join(p.name for p in self.chain),
-                 " -> ".join(p.name for p in self.fast_chain))
+                 " -> ".join(p.name for p in self.fast_chain),
+                 " -> ".join(p.name for p in self.think_chain))
 
     @property
     def active(self) -> str:
@@ -47,6 +61,7 @@ class LLMRouter(LLMProvider):
     async def _run(self, chain: list[LLMProvider], system: str, user: str, **kw) -> str:
         last: Exception | None = None
         effort = kw.pop("reasoning_effort", None)
+        claude_effort = kw.pop("claude_effort", "")
         # real_only: never answer with the heuristic mock when a real model is configured
         # (live: one Groq json_validate_failed made the MOCK pick the agent's next step —
         # "No actionable control found" -> ask_user, and the research task hung).
@@ -59,11 +74,16 @@ class LLMRouter(LLMProvider):
                 try:
                     if effort and isinstance(provider, GroqProvider):
                         return await provider.complete(system, user, reasoning_effort=effort, **kw)
+                    if isinstance(provider, ClaudeProvider):
+                        return await provider.complete(system, user,
+                                                       reasoning_effort=claude_effort, **kw)
                     return await provider.complete(system, user, **kw)
                 except LLMError as e:
                     last = e
                     log.warning("provider %s failed (attempt %d): %s", provider.name,
                                 attempt + 1, e)
+                    if getattr(e, "__class__", None).__name__ == "FinalLLMError":
+                        break                       # refusal / bad key: next provider
         raise LLMError(f"All providers failed: {last}")
 
     async def complete(self, system: str, user: str, **kw) -> str:
@@ -85,4 +105,5 @@ class LLMRouter(LLMProvider):
         s = get_settings()
         kw["max_tokens"] = max(int(kw.get("max_tokens") or 0), s.think_max_tokens)
         kw.setdefault("reasoning_effort", s.think_reasoning_effort)
-        return extract_json(await self._run(self.fast_chain, system, user, json_mode=True, **kw))
+        kw.setdefault("claude_effort", self.think_effort)
+        return extract_json(await self._run(self.think_chain, system, user, json_mode=True, **kw))

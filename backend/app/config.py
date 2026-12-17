@@ -8,6 +8,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
+    # LLM — hybrid: with ANTHROPIC_API_KEY set, Claude does the agent's thinking (step
+    # decisions, plans, research answers, drafting); Groq keeps voice and simple calls.
+    anthropic_api_key: str = ""
+    anthropic_model: str = "claude-sonnet-5-5"
+    anthropic_effort: str = "low"          # per-step decisions: think only as needed
+    anthropic_think_effort: str = "medium"  # plans / replans / research
+    anthropic_fallbacks: bool = True        # server-side fallback on a safety decline
     # LLM
     groq_api_key: str = ""
     # Capable model for the per-step action decisions (quality matters most here).
@@ -161,6 +168,10 @@ class Settings(BaseSettings):
     # Any monetary amount >= this threshold forces a user-approval pause.
     # 0 means "pause before ANY payment" (the safe default).
     spend_approval_threshold: float = 0.0
+
+    @property
+    def has_anthropic(self) -> bool:
+        return bool(self.anthropic_api_key.strip())
 
     @property
     def has_groq(self) -> bool:

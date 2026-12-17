@@ -3,6 +3,7 @@ uvicorn[standard]
 pydantic
 pydantic-settings
 httpx
+anthropic>=2.22
 python-dotenv
 websockets
 python-multipart

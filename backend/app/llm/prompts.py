@@ -202,7 +202,9 @@ ACTION_SYSTEM = (
     "attached (look at it to locate controls); and, on sparse screens, VISIBLE TEXT (OCR) with "
     "x,y positions. Use whatever is available: act on an element's `ref`, or use `tap_xy` at a "
     "position (seen in the image or from an OCR item) when no element matches.\n"
-    "Each element has `parent` (the ref of its container) and `depth`: elements sharing a "
+    "ELEMENTS are one per line: `#ref Role \"text\" desc=\"…\" id=view_id ^parent [click,edit,"
+    "scroll,on/off,disabled]`, plus `in \"…\"` = the label of the item an unlabelled control "
+    "belongs to. `^N` is the ref of its container: elements sharing a "
     "parent belong to the same group/card — e.g. a restaurant name, its price and its 'Add' "
     "button under one parent are the same item. Use this grouping to read and compare "
     "(e.g. which price goes with which option) and to tap the right item's control.\n"
@@ -436,6 +438,83 @@ LOOK_SYSTEM = (
 _SEARCHY = re.compile(r"search", re.I)
 
 
+# ---- compact element table (freefall-style): one short line per element instead of a
+# 12-key JSON object — the same facts in ~1/3 of the tokens.
+#   #12 Button "Add" desc="Add to cart" id=add_btn ^7 [click]
+#   #13 ImageButton ^7 [click] in "Margherita pizza"     <- unlabelled: nearest labelled ancestor
+_LINE = re.compile(r'^#(?P<ref>\d+)\s+(?P<role>\S+)(?P<rest>.*)$')
+
+
+def _short_id(rid: str) -> str:
+    return (rid or "").split(":id/")[-1]
+
+
+def element_line(e, clip, by_ref: dict | None = None) -> str:
+    q = lambda s: json.dumps(s, ensure_ascii=False)           # noqa: E731
+    parts = [f"#{e.ref}", e.role or "?"]
+    if e.text:
+        parts.append(q(clip(e.text)))
+    if e.desc and e.desc != e.text:
+        parts.append("desc=" + q(clip(e.desc)))
+    if e.resource_id:
+        parts.append("id=" + _short_id(e.resource_id))
+    if e.parent is not None and e.parent >= 0:
+        parts.append(f"^{e.parent}")
+    flags = [f for f, on in (("click", e.clickable), ("edit", e.editable),
+                             ("scroll", e.scrollable)) if on]
+    if e.checked is not None:
+        flags.append("on" if e.checked else "off")
+    if not e.enabled:
+        flags.append("disabled")
+    if flags:
+        parts.append("[" + ",".join(flags) + "]")
+    if by_ref and (e.clickable or e.editable) and not (e.text or e.desc or e.resource_id):
+        seen, cur = set(), by_ref.get(e.parent)
+        while cur is not None and cur.ref not in seen:
+            seen.add(cur.ref)
+            if cur.text or cur.desc:
+                parts.append("in " + q(clip(cur.text or cur.desc)[:40]))
+                break
+            cur = by_ref.get(cur.parent)
+    return " ".join(parts)
+
+
+def parse_element_lines(block: str) -> list[dict]:
+    """The compact lines back into dicts (the offline mock and tests read them)."""
+    out = []
+    for line in (block or "").splitlines():
+        m = _LINE.match(line.strip())
+        if not m:
+            continue
+        rest = m["rest"]
+        strs = re.findall(r'(?:(desc|in)=?\s?)?"((?:[^"\\]|\\.)*)"', rest)
+        d = {"ref": int(m["ref"]), "role": m["role"], "text": "", "desc": "",
+             "resource_id": "", "parent": -1, "clickable": False, "editable": False,
+             "scrollable": False, "checked": None, "enabled": True}
+        for key, val in strs:
+            val = json.loads(f'"{val}"')
+            if key == "desc":
+                d["desc"] = val
+            elif not key and not d["text"]:
+                d["text"] = val
+        rid = re.search(r"\bid=(\S+)", rest)
+        if rid:
+            d["resource_id"] = rid.group(1)
+        par = re.search(r"\s\^(\d+)", rest)
+        if par:
+            d["parent"] = int(par.group(1))
+        fl = re.search(r"\[([a-z,]+)\]", rest)
+        for f in (fl.group(1).split(",") if fl else []):
+            if f in ("click", "edit", "scroll"):
+                d[{"click": "clickable", "edit": "editable", "scroll": "scrollable"}[f]] = True
+            elif f in ("on", "off"):
+                d["checked"] = f == "on"
+            elif f == "disabled":
+                d["enabled"] = False
+        out.append(d)
+    return out
+
+
 def _pick_elements(els: list, limit: int) -> list:
     """The `limit` most useful elements, kept in screen order. A plain first-N cut loses
     whatever sits deep in the tree — live on Zepto the search box was node ~250, after
@@ -472,16 +551,8 @@ def build_action_user(goal: str, facts: dict, plan_summary: str,
         return s[:max_text] + "…" if len(s) > max_text else s
 
     shown = _pick_elements(screen.elements, max_elements)
-    elements = [
-        {
-            "ref": e.ref, "parent": e.parent, "depth": e.depth,
-            "role": e.role, "text": clip(e.text), "desc": clip(e.desc),
-            "resource_id": e.resource_id, "editable": e.editable,
-            "clickable": e.clickable, "scrollable": e.scrollable,
-            "checked": e.checked, "enabled": e.enabled,
-        }
-        for e in shown
-    ]
+    by_ref = {e.ref: e for e in screen.elements}
+    elements = "\n".join(element_line(e, clip, by_ref) for e in shown) or "(none)"
     more = "" if len(screen.elements) <= max_elements else \
         (f"\n(+{len(screen.elements) - max_elements} more elements not shown — scroll if needed)"
          if executor != "desktop" else
@@ -512,7 +583,7 @@ def build_action_user(goal: str, facts: dict, plan_summary: str,
     screen_part = "" if executor == "api" else (
         f"CURRENT APP: {KNOWN_APPS.get(screen.app_package, screen.app_package)} "
         f"[{screen.app_package}]  SCREEN: {screen.activity}\n"
-        f"ELEMENTS (JSON): {json.dumps(elements)}{more}\n"
+        f"ELEMENTS (#ref role \"text\" desc= id= ^parent [flags]):\n{elements}{more}\n"
         + (f"VISIBLE TEXT (OCR — read from the screenshot; each has x,y as 0-1 screen "
            f"fractions you can use with tap_xy): {json.dumps(ocr_items)}\n" if ocr_items else "")
         + (f"SEEN ON THE SCREENSHOT (a vision model looked at it; numbers are element refs, "

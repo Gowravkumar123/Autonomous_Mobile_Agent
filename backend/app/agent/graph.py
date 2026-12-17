@@ -539,6 +539,18 @@ def build_react_graph(controller):
                     "that text is already on screen, it may belong to an EXISTING design/file "
                     "of the user — not new work. Make sure it is in the item YOU created in "
                     "this task (type it there), then report done.")}
+            last = task.history[-1] if task.history else ""
+            if task.executor != "api" and last.endswith("-> no visible change") and not any(
+                    e.kind == "note" and e.detail.startswith("challenged done: no change")
+                    for e in task.events):
+                # freefall: a `done` right after an action that changed nothing is rejected —
+                # the click/Enter most likely missed, so "done" would be a guess. Once.
+                task.log("note", f"challenged done: no change after {last[:80]!r}")
+                return {"status": "run", "pending_validate": False, "next_feedback": (
+                    "NOT DONE YET: your last action changed nothing on screen, so it most "
+                    "likely did not work. Look at the screen: if the goal is visibly achieved, "
+                    "report done again saying what you see; otherwise try a different control "
+                    "(e.g. click the Search/Submit button instead of pressing Enter).")}
             from .controller import research_calls
             web = [r for r in task.tool_results
                    if r.get("ok") and str(r.get("tool", "")).startswith("web.")]

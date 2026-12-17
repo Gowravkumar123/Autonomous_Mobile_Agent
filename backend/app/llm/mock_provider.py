@@ -103,7 +103,9 @@ class MockProvider(LLMProvider):
     # ---------------- action ----------------
     def _action(self, user: str) -> dict:
         facts = _json_block(user, "KNOWN FACTS:") or {}
-        elements = _json_block(user, "ELEMENTS (JSON):") or []
+        from .prompts import parse_element_lines
+        elements = _json_block(user, "ELEMENTS (JSON):") or \
+            parse_element_lines(_after(user, "[flags]):").split("\n\n")[0].split("\n(+")[0])
         history = _after(user, "RECENT ACTIONS:")
 
         # 0. Success?  -> done
