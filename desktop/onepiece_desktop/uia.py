@@ -517,6 +517,7 @@ class WindowsDesktop:
                     "screenshot_b64": None}
         elements: list[dict] = []
         activity = title[:240]
+        hwnd = win.NativeWindowHandle
         if exe in BROWSERS:
             url = self._walk_browser(win, elements)
             if len(elements) <= 8 and _real_page(url) and _uncover(win.NativeWindowHandle):
@@ -530,6 +531,14 @@ class WindowsDesktop:
                 activity = f"{title[:160]} | {url[:200]}"
         else:
             self._walk(win, 0, -1, elements)
+            if len(elements) <= 8 and _uncover(hwnd):
+                # Live (Teams): a minimized or covered WebView app shows an empty tree and
+                # no screenshot — the agent "waited for the UI to load" until the loop guard
+                # stopped it. Native apps that read fine stay minimized (they work in the
+                # background); an unreadable one is brought up without focus and re-read.
+                time.sleep(1.0)
+                self._refs, self._meta, elements = {}, {}, []
+                self._walk(win, 0, -1, elements)
         self._mark_focus(win, elements, exe in BROWSERS)
         # freefall: password fields are blacked out before the picture leaves the PC.
         secret = [m["bounds"] for m in self._meta.values() if m.get("password") and m.get("bounds")]

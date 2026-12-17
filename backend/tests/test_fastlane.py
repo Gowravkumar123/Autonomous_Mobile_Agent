@@ -155,8 +155,9 @@ async def controller_fast_lane() -> None:
              device_id="desktop-fl", owner="desktop-fl")
     c.store.create(t)
     await asyncio.wait_for(c.run_task(t), 20)
-    check(planned == ["open chrome and design a Canva card"] and not calls and not dev.acts,
-          "anything else goes to the full agent untouched")
+    check(planned == [] and not calls and not dev.acts and t.state == TaskState.WAITING_FOR_USER
+          and "Connect Canva" in (t.summary or ""),
+          "Canva design without the Canva connection -> asks to connect it, no browser run")
 
 
 async def questions() -> None:
