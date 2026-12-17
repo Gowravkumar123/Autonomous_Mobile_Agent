@@ -125,7 +125,7 @@ function createWindow() {
 //    flies to the spot Zoro clicks or types into on your screen.
 let dockWin = null, pointerWin = null, overlayState = { state: 'idle' }, dockOpen = false;
 let overlaysOn = true;
-const DOCK = { w: 400, h: 84, openH: 330 };
+const DOCK = { w: 400, h: 84, openH: 250 };
 const PTR = 80, PTR_TIP = 10;            // pointer window size; its tip sits at (10, 10)
 const overlaysAllowed = () => !process.env.ZORO_OFFSCREEN && !process.env.ZORO_HIDDEN && overlaysOn;
 const alive = (w) => w && !w.isDestroyed();
@@ -168,14 +168,15 @@ function setDockOpen(on) {
   dockOpen = !!on;
   placeDock();
   d.webContents.send('dock-expand', dockOpen);
+  // Clicks on the empty (transparent) area always pass through to the windows below;
+  // only the box and the face take the mouse (dock-hover toggles it).
+  d.setIgnoreMouseEvents(true, { forward: true });
   if (dockOpen) {                        // typing needs keyboard focus — only when asked
-    d.setIgnoreMouseEvents(false);
     d.setFocusable(true);
     d.show();
     d.focus();
   } else {
     d.setFocusable(false);
-    d.setIgnoreMouseEvents(true, { forward: true });
   }
 }
 
@@ -258,7 +259,7 @@ ipcMain.on('badge', (_e, s) => {
 });
 ipcMain.on('point', (_e, pt) => pointAt(pt));
 ipcMain.on('dock-hover', (_e, on) => {
-  if (alive(dockWin) && !dockOpen) dockWin.setIgnoreMouseEvents(!on, { forward: true });
+  if (alive(dockWin)) dockWin.setIgnoreMouseEvents(!on, { forward: true });
 });
 ipcMain.on('dock-expand', (_e, on) => setDockOpen(on));
 ipcMain.on('dock-submit', (_e, text) => send('dock-submit', text));

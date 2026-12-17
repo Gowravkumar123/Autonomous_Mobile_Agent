@@ -11,7 +11,7 @@
   // Clicks pass through the transparent parts of this window to whatever is below.
   document.querySelectorAll('.hit').forEach((e) => {
     e.addEventListener('mouseenter', () => window.overlay.hover(true));
-    e.addEventListener('mouseleave', () => { if (!expanded) window.overlay.hover(false); });
+    e.addEventListener('mouseleave', () => window.overlay.hover(false));
   });
 
   window.overlay.onState((s) => {
