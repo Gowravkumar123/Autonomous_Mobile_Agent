@@ -26,7 +26,21 @@
     b.addEventListener('click', onClick);
     return b;
   }
-  function scrollDown() { const m = $('messages'); m.scrollTop = m.scrollHeight; }
+  // Newest task on top (the prompt bar is above it); keep its latest line in view.
+  function scrollDown() {
+    const last = current && current.root && current.root.lastElementChild;
+    if (last) last.scrollIntoView({ block: 'nearest' });
+  }
+
+  // ---- floating badge: Zoro's state, outside this window (never takes focus) ----
+  let badgeOn = localStorage.getItem('badge') !== 'off', badgeTimer = null;
+  function badge(state, text) {
+    clearTimeout(badgeTimer);
+    window.zoro.badge({ state: badgeOn ? state : 'idle', text: text || '' });
+    if (state === 'done' || state === 'error')            // land, then get out of the way
+      badgeTimer = setTimeout(() => window.zoro.badge({ state: 'idle' }), 5000);
+  }
+  const short = (t, n = 34) => { t = String(t || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
   function send(msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); }
   function setStatus(kind, text) {
     $('status').className = 'status ' + kind;
@@ -39,8 +53,8 @@
     // While Zoro works, the box stays usable: what you type goes to the running task
     // (live: corrections couldn't be given mid-task at all).
     $('sendBtn').textContent = r ? 'Tell Zoro' : 'Send';
-    $('prompt').placeholder = r ? 'Add an instruction or correction for this task…'
-                                : 'Ask Zoro to do something on your PC…';
+    $('prompt').placeholder = r ? 'Add an instruction or correction…'
+                                : 'Ask Zoro to do something';
   }
 
   // ------------------------------------------------------------------ connection
@@ -76,7 +90,9 @@
       const live = kind === 'live';
       $('micBtn').classList.toggle('live', live);
       $('micBtn').setAttribute('aria-pressed', String(live));
-      $('micBtn').textContent = live ? 'Listening' : 'Talk';
+      $('micLabel').textContent = live ? 'Listening' : 'Talk';
+      if (live) badge('listening', 'Listening');
+      else if (!running()) badge('idle');
     },
     caption: (who, text) => {
       if (!/[a-z0-9]/i.test(text || '')) return;       // "." — nothing was said
@@ -186,6 +202,7 @@
     hello = h;
     renderCanva(!!h.canva_connected);
     $('ownDesktop').checked = h.own_desktop !== false;
+    renderMode(h.own_desktop !== false);
     $('watchBtn').classList.toggle('hidden', h.own_desktop === false);
     $('showDesk').disabled = $('backDesk').disabled = h.own_desktop === false;
     if (h.paired) send({ type: 'voiceprint_status' });
@@ -201,13 +218,53 @@
     syncButtons();
   }
 
-  function newAgentMessage(prompt) {
+  // A task card: title + timer + Stop, then steps / questions / the result in order.
+  // The newest card goes on top; earlier ones fold into one line (click to open).
+  let timerIv = null;
+  function newAgentMessage(prompt, isTask = !!prompt) {
     $('empty').classList.add('hidden');
-    $('messages').appendChild(el('div', 'msg user', prompt));
-    const m = el('div', 'msg agent timeline');   // steps + cards in the order they happen
-    $('messages').appendChild(m);
-    current = { root: m };
-    scrollDown();
+    const box = $('messages');
+    box.querySelectorAll('.task:not(.past)').forEach((c) => {
+      c.classList.add('past');
+      const s = c.querySelector('.step.now');
+      if (s) { s.classList.remove('now'); s.classList.add('done'); }
+    });
+    const card = el('div', 'msg task');
+    const head = el('div', 'task-head');
+    const title = el('span', 'task-title', prompt || 'Conversation');
+    title.title = prompt || '';
+    const timer = el('span', 'timer', '0:00');
+    head.append(title, timer);
+    head.addEventListener('click', () => { if (card.classList.contains('past')) card.classList.toggle('open'); });
+    const m = el('div', 'timeline');
+    card.append(head, m);
+    box.insertBefore(card, box.querySelector('.task') || null);
+    let label = $('earlierLabel');
+    if (!label) { label = el('div', 'earlier', 'Earlier'); label.id = 'earlierLabel'; }
+    if (card.nextElementSibling && card.nextElementSibling !== label) box.insertBefore(label, card.nextElementSibling);
+    current = { root: m, card, head, timer, t0: Date.now(), lastStep: null };
+    clearInterval(timerIv);
+    if (isTask) {
+      head.appendChild($('stopBtn'));                  // Stop sits in the running card
+      timerIv = setInterval(tick, 1000);
+    } else timer.classList.add('hidden');            // a chat reply: no clock
+    box.scrollTop = 0;
+  }
+  const clock = (ms) => { const s = Math.max(0, Math.round(ms / 1000));
+                          return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  const secs = (ms) => ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : clock(ms);
+  function tick() {
+    if (!current || !current.timer) return;
+    current.timer.textContent = clock(Date.now() - current.t0);
+    const s = current.lastStep;
+    if (s && s.classList.contains('now')) s.querySelector('.t').textContent = secs(Date.now() - s._t0);
+  }
+  function closeStep(finalState) {
+    const s = current && current.lastStep;
+    if (!s) return;
+    s.classList.remove('now');
+    s.classList.add(finalState || 'done');
+    s.querySelector('.t').textContent = secs(Date.now() - s._t0);
   }
 
   function onTask(ev) {
@@ -215,8 +272,10 @@
       taskId = ev.task_id;
       if (!current || current.taskId !== ev.task_id) newAgentMessage(ev.prompt);
       current.taskId = ev.task_id;
+      addStep('Heard', `"${short(ev.prompt, 60)}"`);
       if (ev.understood) addStep('Understood', ev.understood);
-      addStep('Started', 'working on it');
+      addStep('Thinking', '');
+      badge('thinking', 'Thinking');
     }
     taskState = ev.state || taskState;
     syncButtons();
@@ -224,7 +283,7 @@
 
   // The conversational brain's answer to something typed (chat, a correction, an answer…).
   function onReply(ev) {
-    if (!ev.new_task && !ev.mid_task) newAgentMessage(ev.you);
+    if (!ev.new_task && !ev.mid_task) newAgentMessage(ev.you, false);
     if (ev.text) zoroLine(ev.text);
     else if (/^ignored/.test(ev.intent || '') && !ev.new_task)
       zoroLine("I didn't take that as a request — tell me what you'd like me to do.");
@@ -235,13 +294,20 @@
     scrollDown();
   }
 
+  // One timeline row: the previous step is ticked with how long it took; this one is "now".
   function addStep(head, text) {
     if (!current) newAgentMessage('');
-    const s = el('div', 'step');
-    if (head) { s.appendChild(el('b', '', head + ' ')); }
-    s.appendChild(document.createTextNode(text || ''));
+    closeStep();
+    const s = el('div', 'step now');
+    const what = el('span', 'what');
+    if (head) what.appendChild(el('b', '', head + ' '));
+    what.appendChild(document.createTextNode(text || ''));
+    s.append(what, el('span', 't', ''));
+    s._t0 = Date.now();
     current.root.appendChild(s);
+    current.lastStep = s;
     $('liveStep').textContent = (head ? head + ': ' : '') + (text || '');
+    if (running()) badge('working', short((head ? head + ' ' : '') + (text || '')));
     scrollDown();
   }
 
@@ -298,6 +364,7 @@
   // Cards ---------------------------------------------------------------
   function card(kind, title, lines) {
     if (!current) newAgentMessage('');
+    badge('paused', short(title, 30));
     const c = el('div', 'ask ' + (kind || ''));
     c.appendChild(el('h3', '', title));
     (lines || []).forEach((l) => { if (l) c.appendChild(el('p', '', l)); });
@@ -394,6 +461,19 @@
   function onResult(ev) {
     taskState = ev.state;
     if (current && current.track) current.track.classList.add('finished');
+    clearInterval(timerIv);
+    if (current) {
+      closeStep();
+      const ok = ev.state === 'COMPLETED' || ev.state === 'WAITING_FOR_USER';
+      const tag = el('span', 'state-tag ' + (ok ? 'ok' : ev.state === 'FAILED' ? 'bad' : ''),
+                     { COMPLETED: 'Done', WAITING_FOR_USER: 'Check', FAILED: 'Failed', CANCELLED: 'Stopped' }[ev.state] || ev.state);
+      current.head.insertBefore(tag, current.timer);
+      if (current.timer) current.timer.textContent = clock(Date.now() - current.t0);
+    }
+    if (ev.state === 'COMPLETED') badge('done', 'Done');
+    else if (ev.state === 'FAILED') badge('error', short(ev.text || 'Could not finish', 30));
+    else if (ev.state === 'WAITING_FOR_USER') badge('done', 'Check the result');
+    else badge('idle');
     const failed = ev.state === 'FAILED' || ev.state === 'CANCELLED';
     const r = el('div', 'result' + (failed ? ' failed' : ''));
     const tag = { COMPLETED: 'Done', WAITING_FOR_USER: 'Result', FAILED: 'Could not finish', CANCELLED: 'Stopped' }[ev.state] || ev.state;
@@ -516,7 +596,31 @@
   document.querySelectorAll('.chip-btn').forEach((b) => b.addEventListener('click', () => {
     $('prompt').value = b.textContent; $('prompt').focus();
   }));
-  $('stopBtn').addEventListener('click', () => { send({ type: 'stop' }); addStep('Stop', 'requested by you'); });
+  $('stopBtn').addEventListener('click', (e) => { e.stopPropagation(); send({ type: 'stop' }); addStep('Stop', 'requested by you'); });
+  window.zoro.onBadgeStop(() => { if (running()) { send({ type: 'stop' }); addStep('Stop', 'from the badge'); } });
+
+  // Where Zoro works: its own virtual desktop (websites) or right on your screen.
+  function renderMode(own) {
+    $('modeOwn').setAttribute('aria-checked', String(own));
+    $('modeMine').setAttribute('aria-checked', String(!own));
+    $('modeHint').textContent = own
+      ? "Websites open on Zoro's own desktop. Your screen and mouse stay yours."
+      : 'Zoro works right on your screen — you see every click and keystroke.';
+  }
+  const setMode = (own) => { renderMode(own); $('ownDesktop').checked = own;
+                             send({ type: 'set_own_desktop', on: own }); };
+  $('modeOwn').addEventListener('click', () => setMode(true));
+  $('modeMine').addEventListener('click', () => setMode(false));
+  $('liveHead').addEventListener('click', (e) => {
+    if (e.target.closest('button')) return;
+    $('liveBox').classList.toggle('open');
+  });
+  $('badgeToggle').checked = badgeOn;
+  $('badgeToggle').addEventListener('change', (e) => {
+    badgeOn = e.target.checked;
+    localStorage.setItem('badge', badgeOn ? 'on' : 'off');
+    if (!badgeOn) window.zoro.badge({ state: 'idle' });
+  });
   let useCode = false;
   $('useCodeBtn').addEventListener('click', () => {
     useCode = !useCode;
@@ -556,7 +660,8 @@
   $('closeDrawer').addEventListener('click', () => $('drawer').classList.add('hidden'));
   $('killBtn').addEventListener('click', () => send({ type: 'kill' }));
   $('canvaConnect').addEventListener('click', () => send({ type: 'canva_connect' }));
-  $('ownDesktop').addEventListener('change', (e) => send({ type: 'set_own_desktop', on: e.target.checked }));
+  $('ownDesktop').addEventListener('change', (e) => { renderMode(e.target.checked);
+                                                       send({ type: 'set_own_desktop', on: e.target.checked }); });
   $('showDesk').addEventListener('click', () => send({ type: 'zoro_desktop', show: true }));
   $('backDesk').addEventListener('click', () => send({ type: 'zoro_desktop', show: false }));
   $('watchBtn').addEventListener('click', () =>

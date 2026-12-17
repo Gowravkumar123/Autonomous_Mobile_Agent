@@ -266,11 +266,17 @@ class ZoroBrowser:
             log.debug("unminimize: %s", e)
 
     def _settle(self) -> None:
+        page = self._current()
         try:
-            self._current().wait_for_load_state("domcontentloaded", timeout=8000)
+            page.wait_for_load_state("domcontentloaded", timeout=8000)
         except Exception:
             pass
-        time.sleep(0.5)                                    # let SPAs render
+        # freefall's settle check: wait for the DOM to go quiet (no mutations for 250 ms,
+        # max 1.5 s) instead of a fixed pause — SPAs render after domcontentloaded.
+        try:
+            page.evaluate(_QUIET_JS)
+        except Exception:
+            time.sleep(0.5)
 
     # ------------------------------------------------------------------ observe
     def observe(self) -> dict:
@@ -293,7 +299,10 @@ class ZoroBrowser:
             self._meta[e["ref"]] = {"role": e["role"], "label": e.get("text") or e.get("desc", ""),
                                     "password": e["role"] == "input:password", "web": True}
         try:
-            shot = base64.b64encode(page.screenshot(type="jpeg", quality=55)).decode()
+            # Password fields are blacked out before the picture leaves the PC.
+            shot = base64.b64encode(page.screenshot(
+                type="jpeg", quality=55, mask=[page.locator("input[type=password]")],
+                mask_color="#000000")).decode()
         except Exception:
             shot = None
         return {"app_package": "chrome.exe",
@@ -322,6 +331,10 @@ class ZoroBrowser:
         t, ref = a.get("type"), a.get("ref")
         loc = page.locator(f'[data-agent-ref="{ref}"]').first if ref is not None else None
         meta = self._meta.get(ref, {}) if ref is not None else {}
+        if loc is not None and t in ("tap", "double_tap", "type", "enter"):
+            stale = self._stale(loc, meta, ref, names=t in ("tap", "double_tap"))
+            if stale:
+                return {"ok": False, "error": stale}
         try:
             if t == "tap" and loc is not None:
                 loc.click(timeout=8000)
@@ -344,6 +357,12 @@ class ZoroBrowser:
                         page.keyboard.insert_text(text)
                 else:
                     page.keyboard.insert_text(text)          # into the focused element
+                have = _field_value(loc if loc is not None else page.locator(":focus").first)
+                if not _typed_ok(text, have):
+                    self._settle()
+                    return {"ok": False, "error": "typed text didn't stick: the field now shows "
+                            f"{(have or '')[:60]!r}. Observe, then fix it (don't type again "
+                            "blindly — that can add the text twice)"}
             elif t == "enter":
                 (loc.press("Enter", timeout=6000) if loc is not None
                  else page.keyboard.press("Enter"))
@@ -364,6 +383,22 @@ class ZoroBrowser:
         self._keep_away()                          # a click may have opened a popup window
         return {"ok": True}
 
+    @staticmethod
+    def _stale(loc, meta: dict, ref, names: bool = True) -> str:
+        """freefall's stale-target check: is #ref still the element the model chose?"""
+        try:
+            if loc.count() == 0:
+                return f"stale_target: #{ref} is no longer on the page — observe again"
+            if names and meta.get("label"):
+                now = loc.evaluate(_LABEL_JS) or ""
+                if _squash(now) and _squash(meta["label"]) not in _squash(now) \
+                        and _squash(now) not in _squash(meta["label"]):
+                    return (f"stale_target: #{ref} now reads {now[:40]!r}, not "
+                            f"{meta['label'][:40]!r} — the page changed; observe again")
+        except Exception:
+            return ""                    # can't tell: let the action itself report
+        return ""
+
     def close_tabs(self) -> int:
         """Close every tab in Zoro's browser (leaves one empty tab, so the window stays)."""
         if not self.alive:
@@ -381,6 +416,42 @@ class ZoroBrowser:
             return self._current().title()[:120]
         except Exception:
             return ""
+
+
+_QUIET_JS = """() => new Promise(done => {
+  let last = performance.now();
+  const start = last;
+  const mo = new MutationObserver(() => { last = performance.now(); });
+  mo.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+  const tick = () => {
+    const now = performance.now();
+    if (now - last >= 250 || now - start >= 1500) { mo.disconnect(); done(true); }
+    else setTimeout(tick, 50);
+  };
+  setTimeout(tick, 100);
+})"""
+
+_LABEL_JS = """el => (el.innerText || el.value || el.getAttribute('aria-label') ||
+  el.getAttribute('title') || el.getAttribute('placeholder') || el.getAttribute('alt') || '').trim()"""
+
+
+def _squash(s: str) -> str:
+    return re.sub(r"[\W_]+", "", s or "").lower()
+
+
+def _typed_ok(want: str, have: str | None) -> bool:
+    if have is None:
+        return True
+    w = _squash(want)
+    return not w or w in _squash(have)
+
+
+def _field_value(loc) -> str | None:
+    try:
+        return loc.evaluate("el => ('value' in el && el.tagName !== 'BUTTON') ? el.value "
+                            ": (el.isContentEditable ? el.innerText : null)", timeout=2000)
+    except Exception:
+        return None
 
 
 def _safe(fn) -> Any:

@@ -3,7 +3,7 @@
 // the engine's local port + one-time secret, and owns the tray / notifications.
 'use strict';
 const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, globalShortcut,
-        nativeImage, shell, protocol, session, net, dialog } = require('electron');
+        nativeImage, shell, protocol, session, net, dialog, screen } = require('electron');
 const { spawn } = require('child_process');
 const crypto = require('crypto');
 const path = require('path');
@@ -87,9 +87,9 @@ function send(channel, payload) {
 // ---------------------------------------------------------------------------- window
 function createWindow() {
   win = new BrowserWindow({
-    width: 1180, height: 780, minWidth: 760, minHeight: 520,
-    title: 'Zoro', icon: path.join(ASSETS, 'icon.png'), show: false,
-    backgroundColor: '#f6f6f3', autoHideMenuBar: true,
+    width: 1080, height: 780, minWidth: 420, minHeight: 520,
+    title: 'Zoro', icon: path.join(ASSETS, 'icon.ico'), show: false,
+    backgroundColor: '#0f1311', autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, nodeIntegration: false, sandbox: true,
@@ -107,6 +107,9 @@ function createWindow() {
   // Links open in the user's browser, never inside the app.
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  // The badge is for when Zoro's window isn't in front; hide it while you look at Zoro.
+  win.on('focus', () => { if (badgeWin && !badgeWin.isDestroyed()) badgeWin.hide(); });
+  win.on('blur', () => syncBadge());
   win.on('close', (e) => {
     if (!quitting) {                                     // keep running in the tray
       e.preventDefault();
@@ -115,6 +118,48 @@ function createWindow() {
     }
   });
 }
+
+// ---------------------------------------------------------------------------- badge
+// A small always-on-top status badge (bottom-right): listening / thinking / working /
+// needs you / error / done. Transparent, never focusable, never shown in tests.
+let badgeWin = null, badgeState = { state: 'idle' };
+const BADGE_W = 300, BADGE_H = 72;
+function badgeAllowed() { return !process.env.ZORO_OFFSCREEN && !process.env.ZORO_HIDDEN; }
+function placeBadge() {
+  const wa = screen.getPrimaryDisplay().workArea;
+  badgeWin.setBounds({ x: wa.x + wa.width - BADGE_W - 12, y: wa.y + wa.height - BADGE_H - 12,
+                       width: BADGE_W, height: BADGE_H });
+}
+function ensureBadge() {
+  if (badgeWin && !badgeWin.isDestroyed()) return badgeWin;
+  badgeWin = new BrowserWindow({
+    width: BADGE_W, height: BADGE_H, frame: false, transparent: true, resizable: false,
+    movable: false, minimizable: false, maximizable: false, fullscreenable: false,
+    skipTaskbar: true, focusable: false, alwaysOnTop: true, show: false, hasShadow: false,
+    webPreferences: { preload: path.join(__dirname, 'badge-preload.js'),
+                      contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  badgeWin.setAlwaysOnTop(true, 'floating');
+  badgeWin.setIgnoreMouseEvents(false);
+  badgeWin.loadFile(path.join(__dirname, 'renderer', 'badge.html'));
+  badgeWin.webContents.on('will-navigate', (e) => e.preventDefault());
+  badgeWin.webContents.on('did-finish-load', () => badgeWin.webContents.send('badge-state', badgeState));
+  placeBadge();
+  return badgeWin;
+}
+function syncBadge() {
+  if (!badgeAllowed()) return;
+  const active = badgeState.state && badgeState.state !== 'idle';
+  const zoroInFront = win && win.isVisible() && win.isFocused();
+  if (!active || zoroInFront) { if (badgeWin && !badgeWin.isDestroyed()) badgeWin.hide(); return; }
+  const b = ensureBadge();
+  b.webContents.send('badge-state', badgeState);
+  if (!b.isVisible()) { placeBadge(); b.showInactive(); }
+}
+ipcMain.on('badge', (_e, s) => { badgeState = { state: (s && s.state) || 'idle', text: (s && s.text) || '' };
+                                 syncBadge(); });
+ipcMain.on('badge-open', () => showWindow());
+ipcMain.on('badge-stop', () => send('badge-stop'));
 
 function showWindow() {
   if (!win) return;

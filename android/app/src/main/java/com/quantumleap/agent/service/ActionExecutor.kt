@@ -16,8 +16,22 @@ import com.quantumleap.agent.model.AgentAction
  */
 class ActionExecutor(private val service: AccessibilityService) {
 
+    /** Why the last execute() failed, for the brain ("" = no particular reason). */
+    var lastError: String = ""
+        private set
+
     /** Returns true if the action was dispatched. */
-    fun execute(action: AgentAction, nodesByRef: List<AccessibilityNodeInfo>): Boolean {
+    fun execute(action: AgentAction, nodesByRef: List<AccessibilityNodeInfo>,
+                fingerprints: List<TreeSerializer.Fingerprint> = emptyList()): Boolean {
+        lastError = ""
+        if (action.type == "tap" || action.type == "type") {
+            val ref = action.ref
+            val n = node(ref, nodesByRef)
+            val why = if (n != null && ref != null)
+                staleReason(n, fingerprints.getOrNull(ref), ref, names = action.type == "tap")
+            else null
+            if (why != null) { lastError = why; return false }
+        }
         return when (action.type) {
             "tap" -> tap(node(action.ref, nodesByRef))
             "tap_xy" -> tapXY(action.x, action.y)
@@ -73,13 +87,56 @@ class ActionExecutor(private val service: AccessibilityService) {
         return tapAt(r.exactCenterX(), r.exactCenterY())
     }
 
+    /**
+     * freefall's stale-target check: re-read the node right before acting. null = still
+     * the element the model chose; else why not (gone, or now shows something else).
+     */
+    private fun staleReason(n: AccessibilityNodeInfo, fp: TreeSerializer.Fingerprint?,
+                            ref: Int, names: Boolean): String? {
+        if (!n.refresh()) return "stale_target: #$ref is no longer on screen — observe again"
+        fp ?: return null
+        val now = TreeSerializer.fingerprintOf(n)
+        if (now.cls != fp.cls || now.id != fp.id)
+            return "stale_target: #$ref was replaced by another element — observe again"
+        if (names && (now.text != fp.text || now.desc != fp.desc)) {
+            val shown = now.text.ifBlank { now.desc }.take(40)
+            return "stale_target: #$ref now reads '$shown' — the screen changed; observe again"
+        }
+        val r = Rect().also { n.getBoundsInScreen(it) }
+        if (r.width() <= 0 || r.height() <= 0)
+            return "stale_target: #$ref is no longer visible — observe again"
+        return null
+    }
+
     private fun type(node: AccessibilityNodeInfo?, text: String): Boolean {
         node ?: return false
+        if (node.isPassword) {
+            lastError = "refused: the user must type secrets themselves"
+            return false
+        }
         node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return false
+        // freefall: verified text replacement — read it back; never retry blindly (a
+        // retry can append). Some fields format what they hold, so compare loosely.
+        Thread.sleep(120)
+        if (node.refresh()) {
+            val have = node.text?.toString() ?: ""
+            if (!typedOk(text, have)) {
+                lastError = "typed text didn't stick: the field now shows '${have.take(60)}'. " +
+                    "Observe, then fix it (don't type again blindly)"
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun typedOk(want: String, have: String): Boolean {
+        val squash = { s: String -> s.lowercase().filter { it.isLetterOrDigit() } }
+        val w = squash(want)
+        return w.isEmpty() || squash(have).contains(w)
     }
 
     private fun scroll(direction: String, nodes: List<AccessibilityNodeInfo>): Boolean {

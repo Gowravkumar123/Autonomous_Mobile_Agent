@@ -116,9 +116,20 @@ class AgentAccessibilityService : AccessibilityService(), AgentWebSocketClient.H
                     override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
                         try {
                             val hw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
-                            val soft = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                            val soft = hw?.copy(Bitmap.Config.ARGB_8888, true)
                             hw?.recycle()
                             if (soft != null) {
+                                // Password fields are blacked out before the picture
+                                // leaves the phone (screenshot pixels = screen pixels).
+                                val secrets = serializer.secretBounds.toList()
+                                if (secrets.isNotEmpty()) {
+                                    val c = android.graphics.Canvas(soft)
+                                    val paint = android.graphics.Paint().apply {
+                                        color = android.graphics.Color.BLACK }
+                                    secrets.forEach { b ->
+                                        c.drawRect(android.graphics.Rect(b.left - 4, b.top - 4,
+                                            b.right + 4, b.bottom + 4), paint) }
+                                }
                                 val scaled = scaleDown(soft, 720)
                                 val baos = ByteArrayOutputStream()
                                 scaled.compress(Bitmap.CompressFormat.JPEG, 50, baos)
@@ -153,10 +164,50 @@ class AgentAccessibilityService : AccessibilityService(), AgentWebSocketClient.H
     }
 
     override fun onAct(action: JSONObject): JSONObject {
-        val ok = executor.execute(AgentAction.from(action), serializer.nodesByRef)
-        // Give the UI a moment to settle before the next observation.
-        Thread.sleep(500)
-        return JSONObject().put("ok", ok)
+        val ok = executor.execute(AgentAction.from(action), serializer.nodesByRef,
+                                  serializer.fingerprints)
+        if (ok) waitSettled()
+        val out = JSONObject().put("ok", ok)
+        if (!ok && executor.lastError.isNotEmpty()) out.put("error", executor.lastError)
+        return out
+    }
+
+    /**
+     * freefall's settle check: instead of a fixed 500 ms, wait until the screen stops
+     * changing (two identical tree fingerprints 150 ms apart), up to 1.5 s. Quick screens
+     * move on sooner; slow ones (a page loading, a sheet sliding up) aren't read mid-way.
+     */
+    private fun waitSettled() {
+        val start = System.currentTimeMillis()
+        Thread.sleep(150)
+        var prev = screenSig()
+        while (System.currentTimeMillis() - start < 1500) {
+            Thread.sleep(150)
+            val cur = screenSig()
+            if (cur == prev) return
+            prev = cur
+        }
+    }
+
+    /** A cheap fingerprint of the visible tree (bounded walk: every node is an IPC call). */
+    private fun screenSig(): Int {
+        val root = rootInActiveWindow ?: return 0
+        var h = root.packageName?.hashCode() ?: 0
+        var seen = 0
+        val stack = ArrayDeque<android.view.accessibility.AccessibilityNodeInfo>()
+        stack.addLast(root)
+        val r = android.graphics.Rect()
+        while (stack.isNotEmpty() && seen < 300) {
+            val n = stack.removeLast()
+            seen++
+            n.getBoundsInScreen(r)
+            h = 31 * h + (n.text?.hashCode() ?: 0)
+            h = 31 * h + (n.contentDescription?.hashCode() ?: 0)
+            h = 31 * h + r.hashCode()
+            h = 31 * h + (if (n.isChecked) 1 else 0)
+            for (i in 0 until n.childCount) n.getChild(i)?.let { stack.addLast(it) }
+        }
+        return h
     }
 
     override fun onHandoff(approval: JSONObject): JSONObject {

@@ -217,8 +217,10 @@ def exe_of_pid(pid: int) -> str:
         kernel32.CloseHandle(h)
 
 
-def capture_window(hwnd: int, max_width: int = 1024, quality: int = 55) -> str | None:
-    """JPEG (base64) of ONE window's own content via PrintWindow; None if minimized/hidden."""
+def capture_window(hwnd: int, max_width: int = 1024, quality: int = 55,
+                   mask: list | None = None) -> str | None:
+    """JPEG (base64) of ONE window's own content via PrintWindow; None if minimized/hidden.
+    `mask`: screen rects [l, t, r, b] painted black first (password fields)."""
     if not hwnd or user32.IsIconic(hwnd) or not user32.IsWindowVisible(hwnd):
         return None
     r = wt.RECT()
@@ -251,11 +253,78 @@ def capture_window(hwnd: int, max_width: int = 1024, quality: int = 55) -> str |
         gdi32.DeleteObject(bmp)
         gdi32.DeleteDC(mdc)
         user32.ReleaseDC(hwnd, hdc)
+    if mask:
+        img = black_out(img, mask, r.left, r.top)
     if img.width > max_width:
         img = img.resize((max_width, round(img.height * max_width / img.width)))
     out = io.BytesIO()
     img.save(out, "JPEG", quality=quality)
     return base64.b64encode(out.getvalue()).decode()
+
+
+def black_out(img, rects: list, ox: int = 0, oy: int = 0):
+    """Paint screen rects (offset by the window origin ox, oy) solid black on a copy."""
+    from PIL import ImageDraw
+    img = img.copy()
+    d = ImageDraw.Draw(img)
+    for b in rects:
+        try:
+            l, t, r_, bt = (int(v) for v in b)
+        except (TypeError, ValueError):
+            continue
+        if r_ > l and bt > t:
+            d.rectangle([l - ox - 2, t - oy - 2, r_ - ox + 2, bt - oy + 2], fill="black")
+    return img
+
+
+def stale_reason(c, meta: dict, ref, names: bool = True) -> str:
+    """freefall's stale-target check: re-read the element right before acting. '' when it is
+    still the element the model chose; else why not (gone, renamed, replaced, hidden)."""
+    if not meta or "name" not in meta:
+        return ""                     # page/dialog/focus pseudo-elements: nothing recorded
+    try:
+        role = (c.ControlTypeName or "").removesuffix("Control")
+        name = (c.Name or "").strip()
+        r = c.BoundingRectangle
+    except Exception:
+        return f"stale_target: #{ref} is no longer on screen — observe again"
+    if role != meta.get("role"):
+        return f"stale_target: #{ref} changed (now a {role}) — the screen moved; observe again"
+    if names and _norm(name) != _norm(meta.get("name", "")):
+        return (f"stale_target: #{ref} now reads {name[:40]!r}, not {meta.get('name', '')[:40]!r} "
+                "— the screen changed; observe again")
+    if r.width() <= 0 or r.height() <= 0:
+        return f"stale_target: #{ref} is no longer visible — observe again"
+    return ""
+
+
+def wait_settled(frame, first: float = 0.15, step: float = 0.15, limit: float = 1.5,
+                 sleep=time.sleep, clock=time.monotonic) -> bool:
+    """Poll `frame()` until two consecutive frames match (True) or `limit` s pass (False).
+    A frame of None (window hidden) falls back to a short fixed pause."""
+    start = clock()
+    sleep(first)
+    prev = frame()
+    if prev is None:
+        sleep(0.15)
+        return False
+    while clock() - start < limit:
+        sleep(step)
+        cur = frame()
+        if cur == prev:
+            return True
+        prev = cur
+    return False
+
+
+def typed_ok(want: str, have: str | None) -> bool:
+    """Did the field end up holding what was typed? Lenient about formatting (1,000 vs
+    1000, spaces, case); None = unreadable, which counts as ok (nothing to compare)."""
+    if have is None:
+        return True
+    squash = lambda s: re.sub(r"[\W_]+", "", s or "").lower()       # noqa: E731
+    w = squash(want)
+    return not w or w in squash(have)
 
 
 class WindowsDesktop:
@@ -462,7 +531,9 @@ class WindowsDesktop:
         else:
             self._walk(win, 0, -1, elements)
         self._mark_focus(win, elements, exe in BROWSERS)
-        shot = capture_window(win.NativeWindowHandle) if self.screenshots else None
+        # freefall: password fields are blacked out before the picture leaves the PC.
+        secret = [m["bounds"] for m in self._meta.values() if m.get("password") and m.get("bounds")]
+        shot = capture_window(win.NativeWindowHandle, mask=secret) if self.screenshots else None
         return {"app_package": exe, "activity": activity, "elements": elements,
                 "screenshot_b64": shot, "is_keyboard_open": False}
 
@@ -572,7 +643,7 @@ class WindowsDesktop:
         ref = len(self._refs) and max(self._refs) + 1
         self._refs[ref] = f
         self._meta[ref] = {"role": role, "password": _is_password(f),
-                           "hwnd": f.NativeWindowHandle or 0,
+                           "hwnd": f.NativeWindowHandle or 0, "bounds": box,
                            "label": (f.Name or "").strip(), "web": web, "focused": True}
         out.append({"ref": ref, "depth": 0, "parent": -1, "role": role,
                     "text": (f.Name or "").strip()[:120], "desc": "focused",
@@ -644,7 +715,8 @@ class WindowsDesktop:
         r = c.BoundingRectangle
         self._refs[ref] = c
         self._meta[ref] = {"role": role, "password": password,
-                           "hwnd": c.NativeWindowHandle or 0, "label": name or aid}
+                           "hwnd": c.NativeWindowHandle or 0, "label": name or aid,
+                           "name": name, "bounds": [r.left, r.top, r.right, r.bottom]}
         return {
             "ref": ref, "depth": depth, "parent": parent, "role": role,
             "text": (value if role in EDITABLE else name)[:120],
@@ -693,6 +765,12 @@ class WindowsDesktop:
         meta = self._meta.get(ref, {}) if ref is not None else {}
         if ref is not None and c is None:
             return {"ok": False, "error": f"unknown ref {ref} — observe again"}
+        if c is not None and t in ("tap", "double_tap", "type"):
+            # A field's accessible name can follow its contents; for typing only check that
+            # the element still exists (the read-back below catches a wrong field).
+            stale = stale_reason(c, meta, ref, names=t != "type")
+            if stale:
+                return {"ok": False, "error": stale}
         try:
             if t == "tap" and c is not None:
                 return self._tap(c, meta)
@@ -767,7 +845,15 @@ class WindowsDesktop:
                     return {"ok": False, "error": "this field only accepts real keystrokes "
                                                   "(run the companion with --mouse)"}
                 self._last_edit = target
-                return self._settled()
+                res = self._settled()
+                # freefall: verified text replacement — read the field back. A write that
+                # didn't stick is reported, never silently retried (a retry can APPEND).
+                have = _field_text(target)
+                if not typed_ok(text, have):
+                    return {"ok": False, "error": "typed text didn't stick: the field now shows "
+                            f"{(have or '')[:60]!r}. Observe, then fix it (don't type again "
+                            "blindly — that can add the text twice)"}
+                return res
             if t == "enter":
                 target = c if c is not None else getattr(self, "_last_edit", None)
                 hwnd = ((target.NativeWindowHandle or win.NativeWindowHandle)   # web/omnibox: the window routes it to focus
@@ -794,7 +880,17 @@ class WindowsDesktop:
             return {"ok": False, "error": f"{t} failed: {str(e)[:160]}"}
 
     def _settled(self) -> dict:
-        time.sleep(0.3)
+        """freefall's settle check: instead of a fixed pause, wait until the window stops
+        changing (two identical thumbnails 150 ms apart), up to 1.5 s. Fast screens move
+        on sooner; slow ones (a page loading, a dialog animating) aren't read half-drawn."""
+        hwnd = self.target_hwnd
+        if not hwnd:
+            try:
+                win = self._target()
+                hwnd = win.NativeWindowHandle if win is not None else 0
+            except Exception:
+                hwnd = 0
+        wait_settled(lambda: capture_window(hwnd, max_width=160, quality=30) if hwnd else None)
         return {"ok": True}
 
     def _in_front(self, win, cx: int, cy: int) -> bool:
@@ -1079,6 +1175,20 @@ def _pid_of(hwnd: int) -> int:
     pid = wt.DWORD()
     user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
     return pid.value
+
+
+def _field_text(c) -> str | None:
+    """What a text control holds now (None = can't be read)."""
+    try:
+        vp = _pattern(c, "ValuePattern")
+        if vp is not None:
+            return vp.Value or ""
+        tp = _pattern(c, "TextPattern")
+        if tp is not None:
+            return tp.DocumentRange.GetText(-1) or ""
+    except Exception:
+        pass
+    return None
 
 
 def _escape_sendkeys(text: str) -> str:

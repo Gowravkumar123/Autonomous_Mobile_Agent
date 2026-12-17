@@ -10,18 +10,17 @@
 </head>
 <body>
 <header class="bar">
-  <div class="brand"><img src="../assets/icon.png" alt=""><span>Zoro</span></div>
+  <div class="brand"><span class="avatar" id="brandAvatar"><img src="../assets/zoro-avatar.png" alt=""></span><span>Zoro</span></div>
   <div class="status" id="status"><span class="dot"></span><span id="statusText">Starting…</span></div>
-  <div class="bar-actions">
-    <span class="voice-status muted small" id="voiceStatus"></span>
-    <button class="ghost mic" id="micBtn" title="Talk to Zoro (Ctrl+Alt+Z)" aria-pressed="false">Talk</button>
-    <button class="ghost" id="settingsBtn" title="Settings">Settings</button>
-  </div>
+  <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Settings">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1.03Z"/></svg>
+  </button>
 </header>
 
 <!-- Pairing -->
 <section id="pairView" class="center hidden">
   <div class="card pair">
+    <div class="pair-avatar avatar"><img src="../assets/zoro-avatar.png" alt=""></div>
     <h1>Sign in to Zoro</h1>
     <p class="muted" id="pairHint">Sign in with the owner account set up on your server.</p>
     <label>Server address<input id="pairServer" placeholder="https://zoro.your-tailnet.ts.net" autocomplete="off"></label>
@@ -38,33 +37,52 @@
 
 <!-- Main -->
 <main id="mainView" class="hidden">
-  <section class="chat">
-    <div class="messages" id="messages" aria-live="polite">
-      <div class="empty" id="empty">
-        <h2>What should Zoro do?</h2>
-        <p class="muted">Zoro works on this PC: it opens apps, types, clicks and reads the screen.
-          It asks before using each app for the first time, and before anything sensitive.</p>
-        <div class="examples">
-          <button class="chip-btn">Search the web for the weather in Hyderabad</button>
-          <button class="chip-btn">Open Notepad and write a shopping list: milk, eggs, bread</button>
-          <button class="chip-btn">Open Chrome and find the top news headline today</button>
+  <section class="panel">
+    <form class="composer" id="composer">
+      <button type="button" class="mic" id="micBtn" title="Talk to Zoro (Ctrl+Alt+Z)" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+        <span class="sr" id="micLabel">Talk</span>
+      </button>
+      <textarea id="prompt" rows="1" placeholder="Ask Zoro to do something"></textarea>
+      <kbd class="shortcut" title="Talk from anywhere">Ctrl+Alt+Z</kbd>
+      <button type="button" class="icon-btn" id="attachBtn" title="Attach requirement files (PDF, Word, text) — or drop them here" aria-label="Attach files">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 11.5-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg>
+      </button>
+      <button type="submit" class="send" id="sendBtn">Send</button>
+    </form>
+    <div class="attachments hidden" id="attachments"></div>
+    <div class="voice-status small" id="voiceStatus"></div>
+
+    <div class="modes" role="radiogroup" aria-label="Where Zoro works">
+      <button type="button" role="radio" id="modeOwn" aria-checked="true">Zoro's desktop</button>
+      <button type="button" role="radio" id="modeMine" aria-checked="false">My screen</button>
+    </div>
+    <p class="mode-hint muted small" id="modeHint">Websites open on Zoro's own desktop. Your screen and mouse stay yours.</p>
+
+    <div class="divider"></div>
+    <div class="feed">
+      <div class="section-label" id="nowLabel">Now</div>
+      <div class="messages" id="messages" aria-live="polite">
+        <div class="empty" id="empty">
+          <p class="muted">Nothing running. Say <b>"Hey Zoro"</b>, press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Z</kbd>,
+            or type above. Zoro asks before using each app the first time, and before anything sensitive.</p>
+          <div class="examples">
+            <button class="chip-btn">Search the web for the weather in Hyderabad</button>
+            <button class="chip-btn">Open Notepad and write a shopping list: milk, eggs, bread</button>
+            <button class="chip-btn">Open Chrome and find the top news headline today</button>
+          </div>
         </div>
       </div>
     </div>
-    <div class="attachments hidden" id="attachments"></div>
-    <form class="composer" id="composer">
-      <button type="button" class="ghost" id="attachBtn" title="Attach requirement files (PDF, Word, text) — or drop them here">📎</button>
-      <textarea id="prompt" rows="1" placeholder="Ask Zoro to do something on your PC…"></textarea>
-      <button type="submit" class="primary" id="sendBtn">Send</button>
-      <button type="button" class="danger hidden" id="stopBtn">Stop</button>
-    </form>
   </section>
-  <aside class="live">
-    <div class="live-head"><span class="label">Live view</span><span class="muted" id="liveApp">No app yet</span>
+
+  <aside class="live" id="liveBox">
+    <div class="live-head" id="liveHead"><span class="section-label">Screen</span><span class="muted small" id="liveApp">No app yet</span>
       <button type="button" class="ghost small hidden" id="watchBtn" title="Switch your screen to Zoro's desktop (Win+Ctrl+Left/Right also works)">Watch</button></div>
-    <div class="screen" id="screen"><p class="muted" id="screenHint">Zoro shows the app it is using here.</p><img id="screenImg" alt="" class="hidden"></div>
-    <div class="live-step muted" id="liveStep"></div>
+    <div class="screen" id="screen"><p class="muted small" id="screenHint">Zoro shows the app it is using here.</p><img id="screenImg" alt="" class="hidden"></div>
+    <div class="live-step muted small" id="liveStep"></div>
   </aside>
+  <button type="button" class="danger stop hidden" id="stopBtn"><span class="sq"></span>Stop</button>
 </main>
 
 <!-- Settings drawer -->
@@ -90,6 +108,12 @@
     <p class="muted small">The wake word is recognised offline on this PC — nothing is sent until
       you say "Hey Zoro" (or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Z</kbd>). Then the
       conversation goes to your server until it goes quiet. First use downloads a ~40 MB model.</p>
+  </section>
+  <section>
+    <h3>Floating badge</h3>
+    <label class="row"><input type="checkbox" id="badgeToggle" checked> Show Zoro's status badge while it works</label>
+    <p class="muted small">A small badge in the bottom-right corner shows what Zoro is doing
+      (listening, thinking, working, needs you, done). It never takes focus. Click it to open Zoro.</p>
   </section>
   <section>
     <h3>Zoro's own desktop</h3>

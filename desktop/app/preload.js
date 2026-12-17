@@ -18,4 +18,7 @@ contextBridge.exposeInMainWorld('zoro', {
   setWake: (on) => ipcRenderer.invoke('voice-set-wake', on),
   voiceModel: () => ipcRenderer.invoke('voice-model'),
   onVoiceModelProgress: (cb) => ipcRenderer.on('voice-model-progress', (_e, f) => cb(f)),
+  // The floating status badge (a separate, never-focused window).
+  badge: (s) => ipcRenderer.send('badge', s),
+  onBadgeStop: (cb) => ipcRenderer.on('badge-stop', () => cb()),
 });

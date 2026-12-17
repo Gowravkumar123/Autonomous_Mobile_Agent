@@ -48,8 +48,8 @@ function check(cond, label) {
     // ---- a task, with the permission card ----
     await page.fill('#prompt', 'Pick seat A1 for Scene in the CineTest app');
     await page.press('#prompt', 'Enter');
-    await page.waitForSelector('.msg.user', { timeout: 10000 });
-    check((await page.textContent('.msg.user')).includes('Pick seat A1'), 'your request appears in the chat');
+    await page.waitForSelector('.task .task-title', { timeout: 10000 });
+    check((await page.textContent('.task .task-title')).includes('Pick seat A1'), 'your request is the task card title');
     check(await page.isVisible('#stopBtn'), 'Stop button shows while Zoro works');
     const perm = await page.waitForSelector('.ask:has-text("Allow Zoro to use")', { timeout: 60000 });
     check((await perm.textContent()).includes('Windows PowerShell'),

@@ -93,6 +93,12 @@ class VoiceConfig:
     answer_confidence: float = 0.6       # below this an answer to Zoro's question is re-asked
     progress_every_s: float = 20.0       # spoken status while a task works (0 = off)
     partial_every_s: float = 0.0         # interim transcripts (costs STT calls; 0 = off)
+    # freefall-style early turn end: at the first short pause in a SHORT utterance, peek at
+    # the words; a complete instant command ("volume up", "lift the call") ends the turn
+    # now instead of after end_silence_ms. Same pipeline after that (voiceprint, attention).
+    early_commands: bool = True
+    early_pause_ms: int = 280
+    early_max_ms: int = 3500
     barge_in_bias_db: float = 6.0        # echo guard while the agent is talking
     language: str = ""
     # Attention: Zoro reacts to un-named speech only right after it spoke (follow-ups) or
@@ -106,6 +112,25 @@ ON_PC = re.compile(r"\b(on|in|from|using|via|at)\s+(my|the)\s+(pc|laptop|compute
                    r"system|windows|machine)\b|^\s*(pc|laptop|computer|desktop)\s*[:,-]", re.I)
 
 _PC_PREFIX = re.compile(r"^\s*(pc|laptop|computer|desktop)\s*[:,-]\s*", re.I)
+
+
+def early_command(text: str) -> bool:
+    """A complete, name-free instant command — safe to act on before the user's turn would
+    normally end. Commands with a NAME (call/add Roshan) never qualify: a pause mid-name
+    ("call Ro…") must not dial the wrong person."""
+    words = (text or "").strip()
+    if not words or len(words.split()) > 8:
+        return False
+    from ..agent.fastlane import parse
+    try:
+        c = parse(words)
+    except Exception:
+        return False
+    if c is None:
+        return False
+    if c.kind in ("volume", "media", "lock"):
+        return True
+    return c.kind == "call" and (c.arg or "").split(":", 1)[0] in ("answer", "end", "merge")
 
 
 @dataclass
@@ -206,6 +231,9 @@ class VoiceSession:
         self._attention_until = 0.0
         self._explicit_until = 0.0       # just tapped Talk / said "Hey Zoro": all speech is for us
         self._last_partial = 0.0
+        self._utt = 0                    # utterance counter (early-end checks match it)
+        self._early_asked = -1           # the utterance whose pause was already checked
+        self._early: tuple | None = None # (pcm, text, conf, sim) of an early-ended turn
         self._workers: list[asyncio.Task] = []
         self._events_q: asyncio.Queue | None = None
         self.turns: list[dict] = []      # this session's turn log (metadata only)
@@ -279,12 +307,43 @@ class VoiceSession:
         self.vad.bias_db = self.cfg.barge_in_bias_db if self.agent_speaking else 0.0
         ev = self.vad.feed(fr)
         if ev is None:
+            if (self.cfg.early_commands and self.vad.speaking and self._early_asked != self._utt
+                    and self.vad._silence >= self.cfg.early_pause_ms
+                    and len(self.vad._buf) // FRAME_BYTES * FRAME_MS <= self.cfg.early_max_ms):
+                self._early_asked = self._utt          # one peek per utterance
+                asyncio.create_task(self._early_end(bytes(self.vad._buf), self._utt))
             if self.vad.speaking and self.cfg.partial_every_s > 0 and \
                     time.monotonic() - self._last_partial >= self.cfg.partial_every_s:
                 self._last_partial = time.monotonic()
                 asyncio.create_task(self._partial(bytes(self.vad._buf)))
             return
+        await self._vad_event(ev)
+
+    async def _early_end(self, pcm: bytes, utt: int) -> None:
+        """The user paused: if what they said so far is a complete instant command, and
+        they are still silent, end the turn now (saves the end-of-turn wait)."""
+        # Same privacy rule as a full turn: the voiceprint is checked BEFORE any audio goes
+        # to the STT service, so other people's talk is never sent out.
+        sim = await self._speaker(pcm)
+        if isinstance(sim, tuple) or (sim is not None and sim < self.b.verify_threshold):
+            return                              # not clearly the user alone: normal path
+        try:
+            text, conf = await self.b.stt(pcm_to_wav(pcm))
+        except Exception:
+            return
+        if not early_command(text):
+            return
+        if not (self.vad.speaking and self._utt == utt and self.vad._silence > 0):
+            return                              # they kept talking, or the turn ended
+        log.info("voice: early end of turn on %r", text[:60])
+        self._early = (pcm, text, conf, sim)    # the turn reuses this (no second STT call)
+        ev = self.vad.force_end()
+        if ev is not None:
+            await self._vad_event(ev)
+
+    async def _vad_event(self, ev) -> None:
         if ev.kind == "start":
+            self._utt += 1
             self._last_partial = time.monotonic()
             self._start_overlapped = self.agent_speaking
             if self.agent_speaking:
@@ -367,7 +426,14 @@ class VoiceSession:
         while True:
             source, payload, speech_ms, overlapped = await self._turns.get()
             try:
-                if source in ("audio", "ptt"):
+                early, self._early = self._early, None
+                if source == "audio" and early is not None and payload.startswith(early[0]):
+                    # Ended early on a complete command: already verified and transcribed.
+                    _, text, conf, sim = early
+                    self._verified = sim is not None
+                    await self._handle_turn("voice", text, 0, conf, speech_ms, overlapped,
+                                            sim=sim)
+                elif source in ("audio", "ptt"):
                     # Only the user's voice: check the voiceprint BEFORE transcribing, so
                     # other people's talk is dropped (and never sent to the STT service).
                     sim = await self._speaker(payload) if source == "audio" else None

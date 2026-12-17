@@ -17,8 +17,18 @@ class TreeSerializer {
     /** The nodes captured in the last snapshot, indexed by `ref`. */
     val nodesByRef = mutableListOf<AccessibilityNodeInfo>()
 
+    /** What each ref looked like when the model saw it (freefall's stale-target check). */
+    val fingerprints = mutableListOf<Fingerprint>()
+
+    /** Screen rects of password fields — blacked out in the screenshot. */
+    val secretBounds = mutableListOf<Rect>()
+
+    data class Fingerprint(val text: String, val desc: String, val id: String, val cls: String)
+
     fun capture(root: AccessibilityNodeInfo?, packageName: String, activity: String): JSONObject {
         nodesByRef.clear()
+        fingerprints.clear()
+        secretBounds.clear()
         visited = 0
         val elements = JSONArray()
         if (root != null) walk(root, elements, 0, -1)
@@ -46,6 +56,7 @@ class TreeSerializer {
         if (isInteresting(node)) {
             val ref = nodesByRef.size
             nodesByRef.add(node)
+            fingerprints.add(fingerprintOf(node))
             out.put(serialize(node, ref, depth, parentRef))
             childDepth = depth + 1
             childParent = ref            // this node is the parent of its kept descendants
@@ -64,13 +75,15 @@ class TreeSerializer {
 
     private fun serialize(n: AccessibilityNodeInfo, ref: Int, depth: Int, parent: Int): JSONObject {
         val bounds = Rect().also { n.getBoundsInScreen(it) }
+        // Never send a password's contents (or its length) anywhere.
+        if (n.isPassword) secretBounds.add(Rect(bounds))
         return JSONObject()
             .put("ref", ref)
             .put("depth", depth)
             .put("parent", parent)
             .put("role", role(n))
-            .put("text", n.text?.toString() ?: "")
-            .put("desc", n.contentDescription?.toString() ?: "")
+            .put("text", if (n.isPassword) "" else n.text?.toString() ?: "")
+            .put("desc", if (n.isPassword) "password field" else n.contentDescription?.toString() ?: "")
             .put("resource_id", n.viewIdResourceName ?: "")
             .put("clickable", n.isClickable)
             .put("editable", n.isEditable)
@@ -81,6 +94,10 @@ class TreeSerializer {
     }
 
     companion object {
+        fun fingerprintOf(n: AccessibilityNodeInfo) = Fingerprint(
+            n.text?.toString() ?: "", n.contentDescription?.toString() ?: "",
+            n.viewIdResourceName ?: "", n.className?.toString() ?: "")
+
         private const val MAX_VISITED = 1500     // nodes inspected per observation
         private const val MAX_KEPT = 250         // elements sent to the brain (it shows ~70)
         private const val MAX_DEPTH = 60

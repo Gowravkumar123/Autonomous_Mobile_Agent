@@ -909,7 +909,8 @@ def _voice_cfg(mode: str):
                        min_confidence=s.voice_min_confidence,
                        task_confidence=s.voice_task_confidence,
                        progress_every_s=s.voice_progress_s,
-                       partial_every_s=s.voice_partial_s, language=s.voice_language)
+                       partial_every_s=s.voice_partial_s, language=s.voice_language,
+                       early_commands=s.voice_early_commands)
 
 
 def _voice_device(p: Principal, requested: str) -> str:

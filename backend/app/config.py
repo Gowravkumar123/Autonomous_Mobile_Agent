@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     max_elements_in_prompt: int = 55
     desktop_max_elements_in_prompt: int = 140   # desktop/browser pages are read whole
     research_enabled: bool = True   # research a how-to before UI tasks (strategist)
+    quick_done_check: bool = True   # freefall: a cheap (fast-model) 'already done?' check runs
+                                    # beside each step decision; ends finished tasks early
     history_in_prompt: int = 12     # with element names + outcomes; 6 bare refs caused repeat loops
     # Groq voice models for the assistant (same GROQ_API_KEY).
     groq_tts_model: str = "canopylabs/orpheus-v1-english"   # playai-tts was decommissioned
@@ -95,6 +97,7 @@ class Settings(BaseSettings):
     voice_min_confidence: float = 0.35   # below this, ask the user to repeat
     voice_progress_s: float = 20.0       # spoken progress updates while a task works
     voice_partial_s: float = 0.0         # interim transcripts every N s (extra STT cost)
+    voice_early_commands: bool = True    # end the turn at a pause on a complete instant command
     # Whisper language. Auto-detect ("") turned room noise into Arabic/Spanish/Italian
     # "speech" live on the phone; pin the user's language.
     voice_language: str = "en"

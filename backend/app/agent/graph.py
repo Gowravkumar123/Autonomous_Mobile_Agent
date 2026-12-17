@@ -320,6 +320,8 @@ def build_react_graph(controller):
                     react_attempts = 0  # give up reflecting; loop-guard / step-limit take over
             else:
                 react_attempts = 0      # it worked (or wasn't expected to change the screen)
+        updates["last_changed"] = bool(state.get("pending_validate") and action is not None
+                                       and _screen_sig(screen) != state.get("last_sig", ""))
         updates["react_attempts"] = react_attempts
         if state.get("pending_validate"):
             updates["blocked"] = 0              # a real action ran: the block streak is over
@@ -483,7 +485,25 @@ def build_react_graph(controller):
             if await strategist.replan(task, c.llm, screen, f"the user said mid-task: {words}",
                                        force=True):
                 feedback += "\nPLAN REVISED around what the user said — follow the new [NOW] step."
-        action = await c._decide(task, skill, screen, feedback=feedback)
+        quick = None
+        if not said and _quick_check_ok(task, skill, state):
+            from . import quick_done
+            quick = asyncio.create_task(quick_done.check(c.llm, task, screen))
+        deciding = asyncio.create_task(c._decide(task, skill, screen, feedback=feedback))
+        if quick is not None:
+            # The fast model usually answers first; if the goal is visibly done, skip
+            # the (paid) main-model step entirely.
+            evidence = await quick
+            if evidence:
+                deciding.cancel()
+                task.reported_done = True
+                task.summary = f"[OK] Done: {task.goal} (the screen shows {evidence[:80]!r})"
+                task.log("note", f"quick check: done — screen shows {evidence[:80]!r}")
+                c.store.publish(task.id, "note", f"done — the screen shows '{evidence[:60]}'")
+                task.set_state(TaskState.COMPLETED, f"verified on screen: {evidence[:80]}")
+                audit(task.id, "verified", task.summary)
+                return {"status": "done"}
+        action = await deciding
         strategist.note_progress(task, action.plan_step)
         if action.replan and await strategist.replan(
                 task, c.llm, screen, f"the agent found the plan no longer fits: {action.thought[:200]}"):
@@ -866,6 +886,24 @@ _INFO = re.compile(r"\b(?:research|analy[sz]e|analysis|details?|what|which|who|w
                    r"tell me|find out|explain|compare|summar\w*|review|price|news|ipo|gmp|report)\b", re.I)
 _DO = re.compile(r"\b(?:book|buy|order|pay|send|post|upload|download|install|create|make|edit|"
                  r"delete|play|call|message|apply for|sign up|subscribe)\b", re.I)
+
+
+def _quick_check_ok(task, skill, state) -> bool:
+    """When the cheap 'already done?' check may run (it must never end a task early by
+    mistake): a UI task, right after an action that visibly changed the screen, nothing
+    left that the goal quotes, no pending approval, and not a question to answer."""
+    from ..config import get_settings
+    if not get_settings().quick_done_check or task.executor == "api":
+        return False
+    if not state.get("last_changed") or not task.history:
+        return False
+    if "REFUSED" in task.history[-1] or task.history[-1].startswith("call "):
+        return False
+    if len(task.history) < max(1, getattr(skill, "min_actions_before_success", 0) or 0):
+        return False
+    if getattr(skill, "confirm_after_approval", False) and task.approvals_granted < 1:
+        return False
+    return not _wants_info(task) and not _untyped_quotes(task)
 
 
 def _wants_info(task) -> bool:
