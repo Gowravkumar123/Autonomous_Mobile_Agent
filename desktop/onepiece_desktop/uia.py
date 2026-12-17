@@ -427,7 +427,11 @@ class WindowsDesktop:
             first = cmd.strip()
             exe = first[1:first.index('"', 1)] if first.startswith('"') else first.split()[0]
             exe = exe.replace("/", "\\").rsplit("\\", 1)[-1].lower()
-            return exe if exe.endswith(".exe") else exe + ".exe"
+            exe = exe if exe.endswith(".exe") else exe + ".exe"
+            # A launcher stub starts a different program whose window Zoro then works in
+            # (live: permission was asked for calc.exe, the window was calculatorapp.exe
+            # and got refused). Ask for the program the user will actually see.
+            return LAUNCHER_STUBS.get(exe, exe)
         for w in self._windows():
             if len(q) >= 4 and q in (w.Name or "").lower():
                 exe = window_exe(w)
@@ -1211,6 +1215,9 @@ def _rect(c) -> list[int]:
         return [r.left, r.top, r.right, r.bottom]
     except Exception:
         return []
+
+
+LAUNCHER_STUBS = {"calc.exe": "calculatorapp.exe"}
 
 
 def hwnd_exe(hwnd: int) -> str:
