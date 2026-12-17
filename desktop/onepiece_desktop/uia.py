@@ -408,7 +408,7 @@ class WindowsDesktop:
         win = self._target()
         if win is None:
             return "", ""
-        return exe_of_pid(win.ProcessId), (win.Name or "")[:120]
+        return window_exe(win), (win.Name or "")[:120]
 
     def _browser_key(self) -> str | None:
         return next((k for k in ("chrome", "edge") if k in self.apps), None)
@@ -422,7 +422,7 @@ class WindowsDesktop:
         if key is not None:
             hw = self._launched.get(key)
             if hw and user32.IsWindow(hw):
-                return exe_of_pid(_pid_of(hw))
+                return hwnd_exe(hw)
             cmd = self.apps[key]
             first = cmd.strip()
             exe = first[1:first.index('"', 1)] if first.startswith('"') else first.split()[0]
@@ -430,7 +430,7 @@ class WindowsDesktop:
             return exe if exe.endswith(".exe") else exe + ".exe"
         for w in self._windows():
             if len(q) >= 4 and q in (w.Name or "").lower():
-                exe = exe_of_pid(w.ProcessId)
+                exe = window_exe(w)
                 if exe not in self.own_exes:
                     return exe
         return ""
@@ -439,7 +439,7 @@ class WindowsDesktop:
         """Which apps are open — titles only for apps the user already allowed."""
         seen: dict[str, list[str]] = {}
         for w in self._windows():
-            exe = exe_of_pid(w.ProcessId)
+            exe = window_exe(w)
             if not exe or exe in self.own_exes:
                 continue
             titles = seen.setdefault(exe, [])
@@ -500,7 +500,7 @@ class WindowsDesktop:
                 return self._overview()
             return {"app_package": "desktop", "activity": "no target window",
                     "elements": [], "screenshot_b64": None}
-        exe = exe_of_pid(win.ProcessId)
+        exe = window_exe(win)
         if exe in self.own_exes:
             self.target_hwnd = 0
             return self._overview() if self.overview else {
@@ -766,7 +766,7 @@ class WindowsDesktop:
         win = self._target()
         if win is None:
             return {"ok": False, "error": "no target window"}
-        exe = exe_of_pid(win.ProcessId)
+        exe = window_exe(win)
         if exe in self.own_exes or not self.safety.process_allowed(exe):
             return {"ok": False, "error": f"refused: {exe} is not allowed (not on the allowlist and "
                                           "not allowed by the user)"}
@@ -1148,8 +1148,8 @@ class WindowsDesktop:
             return {"ok": False, "error": f"'{name}' is too vague to pick a window"}
         matches = [w for w in self._windows()
                    if q in (w.Name or "").lower()
-                   and exe_of_pid(w.ProcessId) not in self.own_exes
-                   and self.safety.process_allowed(exe_of_pid(w.ProcessId))]
+                   and window_exe(w) not in self.own_exes
+                   and self.safety.process_allowed(window_exe(w))]
         # Prefer windows this companion opened over the user's own.
         mine = set(self._launched.values())
         matches.sort(key=lambda w: w.NativeWindowHandle not in mine)
@@ -1188,7 +1188,7 @@ class WindowsDesktop:
             time.sleep(0.25)
             for w in self._windows():
                 if w.NativeWindowHandle not in before and \
-                        self.safety.process_allowed(exe_of_pid(w.ProcessId)):
+                        self.safety.process_allowed(window_exe(w)):
                     self.target_hwnd = w.NativeWindowHandle
                     self._launched[key] = w.NativeWindowHandle
                     return {"ok": True}
@@ -1211,6 +1211,28 @@ def _rect(c) -> list[int]:
         return [r.left, r.top, r.right, r.bottom]
     except Exception:
         return []
+
+
+def hwnd_exe(hwnd: int) -> str:
+    """The app a top-level window belongs to. Store apps (Calculator, Photos, Settings) draw
+    inside an ApplicationFrameHost.exe frame: report the hosted app's exe instead, so the
+    allowlist sees 'calculatorapp.exe', not the shared frame process."""
+    exe = exe_of_pid(_pid_of(hwnd))
+    if exe == "applicationframehost.exe":
+        child = user32.FindWindowExW(ctypes.c_void_p(hwnd), None, "Windows.UI.Core.CoreWindow", None)
+        if child:
+            inner = exe_of_pid(_pid_of(child))
+            if inner:
+                return inner
+    return exe
+
+
+def window_exe(w) -> str:
+    """hwnd_exe for a uiautomation control."""
+    try:
+        return hwnd_exe(w.NativeWindowHandle) or exe_of_pid(w.ProcessId)
+    except Exception:
+        return exe_of_pid(w.ProcessId)
 
 
 def _pid_of(hwnd: int) -> int:

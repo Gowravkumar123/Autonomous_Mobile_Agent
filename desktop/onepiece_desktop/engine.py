@@ -70,7 +70,9 @@ def default_apps(chrome_profile: str = "") -> dict[str, str]:
     chrome_profile ('Profile 1'): live, Chrome opened in the last-used profile and the user
     wanted their own one; Zoro then tried switching via the avatar menu."""
     apps = {"notepad": r"C:\Windows\System32\notepad.exe",
-            "paint": r"C:\Windows\System32\mspaint.exe"}
+            "paint": r"C:\Windows\System32\mspaint.exe",
+            # Store app: its window is an ApplicationFrameHost frame (see uia.hwnd_exe).
+            "calculator": r"C:\Windows\System32\calc.exe"}
     for name, rel in (("chrome", r"Google\Chrome\Application\chrome.exe"),
                       ("edge", r"Microsoft\Edge\Application\msedge.exe")):
         for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),

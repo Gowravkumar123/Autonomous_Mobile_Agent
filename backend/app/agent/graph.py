@@ -105,7 +105,8 @@ def _skipped_the_app(task: Task) -> bool:
     but the agent hasn't touched the screen at all (live: it just answered '96')."""
     if task.executor == "api" or not _NAMES_APP.search(task.prompt or ""):
         return False
-    return not any(h.startswith(_UI_STEP) for h in task.history)
+    # A REFUSED open_app doesn't count (live: Calculator refused, then it answered anyway).
+    return not any(h.startswith(_UI_STEP) and "REFUSED" not in h for h in task.history)
 
 
 def _is_go_no_go(action: AgentAction) -> bool:
