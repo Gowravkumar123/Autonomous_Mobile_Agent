@@ -165,6 +165,7 @@
       case 'task': return onTask(ev);
       case 'reply': return onReply(ev);
       case 'step': return onStep(ev);
+      case 'control': return window.zoro.control && window.zoro.control(ev.on);
       case 'track': return onTrack(ev);
       case 'screen': return onScreen(ev);
       case 'permission_request': return onPermission(ev);
@@ -319,7 +320,8 @@
   }
 
   const VERBS = { tap: 'Click', tap_xy: 'Click', double_tap: 'Double-click', type: 'Type', enter: 'Enter', scroll: 'Scroll',
-                  swipe: 'Scroll', open_app: 'Open', wait: 'Wait', back: 'Back' };
+                  swipe: 'Scroll', open_app: 'Open', wait: 'Wait', back: 'Back',
+                  key: 'Press', drag: 'Drag', move: 'Point at' };
   function onStep(ev) {
     if (ev.point) window.zoro.point(ev.point);       // fly Zoro's pointer to the spot
     if (ev.kind === 'action') addStep(VERBS[ev.action] || ev.action || 'Step', ev.text);

@@ -12,6 +12,8 @@ Run:  python -m tests.test_desktop_app        (Windows only)
 """
 from __future__ import annotations
 
+import os as _os
+_os.environ.setdefault("DESKTOP_COMPUTER_USE", "false")   # classic agent; computer use has its own suite
 import asyncio
 import json
 import os

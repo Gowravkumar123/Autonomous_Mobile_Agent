@@ -18,6 +18,14 @@ class Settings(BaseSettings):
     # Optional cheaper Claude model just for the per-step screen description (e.g.
     # claude-haiku-5-5). Empty = the main model (Sonnet) describes the screen.
     anthropic_look_model: str = ""
+    # Computer use for PC tasks: one Claude conversation per task that sees the screen after
+    # every action (app.agent.computer_use). Off -> the classic element-list agent.
+    desktop_computer_use: bool = True
+    computer_use_model: str = ""           # empty = ANTHROPIC_MODEL
+    computer_use_effort: str = "medium"
+    computer_use_max_turns: int = 60
+    computer_use_max_usd: float = 1.50       # per task, then it stops and says so
+    computer_use_clear_at: int = 40000       # prompt tokens before old screenshots are cleared
     # LLM
     groq_api_key: str = ""
     # Capable model for the per-step action decisions (quality matters most here).

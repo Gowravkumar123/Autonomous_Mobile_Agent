@@ -5,6 +5,8 @@ goes to the full agent unchanged.
 """
 from __future__ import annotations
 
+import os as _os
+_os.environ.setdefault("DESKTOP_COMPUTER_USE", "false")   # classic agent; computer use has its own suite
 import asyncio
 import os
 

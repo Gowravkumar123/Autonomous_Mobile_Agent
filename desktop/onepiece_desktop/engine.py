@@ -98,6 +98,20 @@ TABS_SPEC = {
 }
 
 
+# Computer use (Claude's computer-use toolset, driven by the server): one action per call.
+# Internal: the server runs its own loop with it; it is never offered as an agent tool.
+COMPUTER_SPEC = {
+    "name": "pc.computer",
+    "description": "Internal: one computer-use action on this PC (screenshot, click, type, key, ...).",
+    "input_schema": {"type": "object", "properties": {
+        "action": {"type": "string"}, "input": {"type": "object"},
+        "approved": {"type": "boolean"}, "task_id": {"type": "string"},
+        "remote": {"type": "boolean"}, "note": {"type": "string"}},
+        "required": ["action"]},
+    "read_only": False,
+    "internal": True,
+}
+
 CAMERA_SPEC = {
     "name": "camera.capture",
     "description": "Take a photo or record a video with this device's camera, after a visible "
@@ -118,13 +132,14 @@ class LocalTools:
     (approved PowerShell/Python, run in the Zoro workspace)."""
 
     def __init__(self, canva, workspace: Path | None = None, desktop=None, camera=None,
-                 progress=None, fetch=None):
+                 progress=None, fetch=None, computer=None):
         self.canva = canva
         self.workspace = workspace or (HOME / "workspace")
         self.desktop = desktop            # () -> WindowsDesktop (Zoro's browser lives there)
         self.camera = camera              # async (args) -> result: the app's webcam capture
         self.progress = progress          # async (text) -> None: a line in the app's timeline
         self.fetch = fetch                # (upload id, folder) -> Path: a file sent from the phone
+        self.computer = computer          # async (args) -> result: one computer-use action
         self._claude = None               # ClaudeCode while pc.claude / pc.deploy runs (Stop cancels it)
 
     def cancel(self) -> None:
@@ -136,7 +151,8 @@ class LocalTools:
         from .pcrun import SPEC
         from .claudecode import SPEC as CLAUDE_SPEC
         from .deploy import SPEC as DEPLOY_SPEC
-        specs = [SPEC, CLAUDE_SPEC, DEPLOY_SPEC, VOLUME_SPEC, MEDIA_SPEC, LOCK_SPEC, TABS_SPEC] + ([CAMERA_SPEC] if self.camera else [])
+        specs = [SPEC, CLAUDE_SPEC, DEPLOY_SPEC, VOLUME_SPEC, MEDIA_SPEC, LOCK_SPEC, TABS_SPEC] + ([CAMERA_SPEC] if self.camera else []) \
+            + ([COMPUTER_SPEC] if self.computer else [])
         try:
             specs += await self.canva.tools()
         except Exception as e:                       # noqa: BLE001 — never break the link
@@ -144,6 +160,10 @@ class LocalTools:
         return specs
 
     async def call(self, name: str, args: dict) -> dict:
+        if name == "pc.computer":
+            if self.computer is None:
+                return {"ok": False, "error": "computer use isn't available on this PC"}
+            return await self.computer(args)
         if name.startswith("canva."):
             return await self.canva.call(name, args)
         if name == "camera.capture":
@@ -257,7 +277,8 @@ class Engine:
                                       desktop=lambda: self.desktop,
                                       camera=self.camera_capture,
                                       progress=self._tool_progress,
-                                      fetch=self.download_upload)
+                                      fetch=self.download_upload,
+                                      computer=self.computer_action)
         self._camera_pending: dict[str, asyncio.Future] = {}
         self.camera_dir = Path.home() / "Pictures" / "Zoro"      # where captures are saved
         self.voice = None                  # VoiceRelay while a voice conversation streams
@@ -1065,13 +1086,17 @@ class Engine:
             return ""
         else:
             exe, title = await self.desktop.run(self.desktop.target_app)
+        return await self._allow_app(exe, title, getattr(self.agent, "remote_task", False))
+
+    async def _allow_app(self, exe: str, title: str, remote: bool) -> str:
+        """'' if Zoro may use this app now, else why not (asks the user on this PC)."""
         if not exe or exe in OWN_EXES:
             return ""
         if self.safety.process_allowed(exe):
             return ""
         if exe in self._denied:
             return f"refused: the user did not allow Zoro to use {exe}"
-        if getattr(self.agent, "remote_task", False):
+        if remote:
             # A task from the phone: the user isn't at this PC to answer. App access stays
             # a decision made ON this PC (the server can't grant it), so stop and say how.
             self.safety.log({"event": "remote_needs_permission", "exe": exe})
@@ -1108,6 +1133,52 @@ class Engine:
             return "timeout"
 
     # ------------------------------------------------------------------ camera
+    # ------------------------------------------------------------------ computer use
+    async def computer_action(self, args: dict) -> dict:
+        """One action of Claude's computer-use toolset on this PC (the server runs the
+        conversation). Same rules as the classic agent: allowlisted apps only (asked here),
+        never Zoro's own window, the kill switch, plus approval for Send/Pay/Delete clicks."""
+        reason = self.safety.check_kill()
+        if reason:
+            return {"ok": False, "error": f"kill switch engaged: {reason}", "halt": True}
+        if self.desktop is None:
+            return {"ok": False, "error": "the desktop isn't ready"}
+        from .computer import Computer
+        if getattr(self, "_computer", None) is None:
+            self._computer = Computer(self.safety, OWN_EXES + tuple(self.cfg.get("own_exes") or ()),
+                                      max_width=int(self.cfg.get("computer_width") or 1440))
+        c = self._computer
+        name = str(args.get("action") or "")
+        inp = args.get("input") if isinstance(args.get("input"), dict) else {}
+        tid = str(args.get("task_id") or "")
+        if tid and tid != self.task_id and (not self.task_id or self.task_state in TERMINAL):
+            await self.adopt_task(tid, reset=False, via="elsewhere")
+        if tid and getattr(self, "_controlling", "") != tid:
+            self._controlling = tid
+            await self.emit({"type": "control", "task_id": tid, "on": True})   # app steps aside
+        exe, title = await self.desktop.run(c.target_exe, name, inp)
+        if exe and exe in OWN_EXES + tuple(self.cfg.get("own_exes") or ()):
+            return {"ok": False, "error": "refused: that is Zoro's own window. Switch to the app "
+                                          "you need (taskbar, alt+Tab or the Start menu)."}
+        refused = await self._allow_app(exe, title or exe, bool(args.get("remote")))
+        if refused:
+            return {"ok": False, "error": refused}
+        res = await self.desktop.run(c.run, name, inp, bool(args.get("approved")))
+        verb = {"left_click": "tap", "double_click": "double_tap", "triple_click": "tap",
+                "right_click": "tap", "middle_click": "tap", "type": "type", "key": "key",
+                "scroll": "scroll", "left_click_drag": "drag", "mouse_move": "move",
+                "hold_key": "key"}.get(name)
+        if verb:                                      # the app's timeline + Zoro's pointer
+            what = str(args.get("note") or "") or (
+                f"'{str(inp.get('text') or '')[:60]}'" if name in ("type", "key", "hold_key") else "")
+            ev = {"type": "step", "task_id": self.task_id, "kind": "action", "action": verb,
+                  "text": what[:300]}
+            if res.get("point"):
+                ev["point"] = res["point"]
+            await self.emit(ev)
+        res.pop("point", None)
+        return res
+
     async def camera_capture(self, args: dict) -> dict:
         """Photo/video from this PC's webcam. The Zoro window opens the camera only for this
         request, shows the live preview and a countdown, and hands back the file; it's saved

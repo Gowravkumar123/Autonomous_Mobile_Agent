@@ -55,6 +55,7 @@ def _find_key(obj, key: str):
 def _device_catalog(specs: list[dict]) -> str:
     """Desktop tools (Canva) in the same catalog format as the registry's."""
     lines = []
+    specs = [t for t in specs if not t.get("internal")]      # pc.computer: computer use only
     for t in specs[:12]:
         schema = t.get("input_schema") or {}
         props, req = schema.get("properties", {}) or {}, set(schema.get("required", []) or [])
@@ -1087,6 +1088,16 @@ class AgentController:
             if await self._fast_lane(task) or await self._email_lane(task) or \
                     await self._software_lane(task):
                 return
+            from . import computer_use
+            if computer_use.enabled_for(task):
+                # PC tasks: one Claude conversation that sees the screen after every action.
+                # A PC whose Zoro app predates it keeps the classic agent below.
+                await self._select_executor(task)
+                if task.state in TERMINAL:
+                    return
+                if await computer_use.available(self, task):
+                    await computer_use.ComputerUseRun(self, task).run()
+                    return
             await self._plan_phase(task)
             if task.state in TERMINAL:
                 return

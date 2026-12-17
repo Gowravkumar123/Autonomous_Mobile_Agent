@@ -288,6 +288,11 @@ ipcMain.on('badge', (_e, s) => {
   syncOverlays();
 });
 ipcMain.on('point', (_e, pt) => pointAt(pt));
+// Computer use: Zoro works on the real screen — get this window out of its way (the dock
+// in the corner still shows progress and Stop).
+ipcMain.on('control', (_e, on) => {
+  if (on && win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()) win.minimize();
+});
 ipcMain.on('dock-hover', (_e, on) => {
   if (alive(dockWin)) dockWin.setIgnoreMouseEvents(!on, { forward: true });
 });

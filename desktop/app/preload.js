@@ -22,5 +22,6 @@ contextBridge.exposeInMainWorld('zoro', {
   badge: (s) => ipcRenderer.send('badge', s),
   onBadgeStop: (cb) => ipcRenderer.on('badge-stop', () => cb()),
   point: (pt) => ipcRenderer.send('point', pt),
+  control: (on) => ipcRenderer.send('control', !!on),   // Zoro drives the screen: step aside
   onDockSubmit: (cb) => ipcRenderer.on('dock-submit', (_e, t) => cb(t)),
 });
