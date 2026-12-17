@@ -24,9 +24,9 @@
     const busy = ['thinking', 'working', 'paused', 'listening'].includes(state) && s.task;
     $('now').classList.toggle('show', !!(s.task && state !== 'idle'));
     $('task').textContent = s.task || '';
-    $('step').textContent = s.text && state !== 'done' ? s.text : '';
+    $('step').textContent = (s.text && state !== 'done' ? s.text : '') || s.task || '';
     $('stop').hidden = !busy || state === 'listening';
-    $('input').placeholder = s.running ? 'Add an instruction or correction…' : 'Ask Zoro to do something';
+    $('input').placeholder = s.running ? 'Add an instruction…' : 'Ask Zoro…';
   });
   window.overlay.onExpand((on) => {
     expanded = on;

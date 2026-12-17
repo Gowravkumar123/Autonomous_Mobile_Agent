@@ -123,10 +123,10 @@ function createWindow() {
 //    type or talk. It shows what Zoro is doing and can stop it.
 //  * the POINTER: a click-through Zoro teardrop beside your cursor while Zoro is busy; it
 //    flies to the spot Zoro clicks or types into on your screen.
-let dockWin = null, pointerWin = null, overlayState = { state: 'idle' }, dockOpen = false;
+let dockWin = null, pointerWin = null, edgeWin = null, edgeTimer = null, overlayState = { state: 'idle' }, dockOpen = false;
 let overlaysOn = true;
-const DOCK = { w: 400, h: 84, openH: 250 };
-const PTR = 80, PTR_TIP = 10;            // pointer window size; its tip sits at (10, 10)
+const DOCK = { w: 360, h: 60, openH: 96 };
+const PTR = { w: 300, h: 130 }, PTR_TIP = { x: 70, y: 50 };   // pointer window; its tip sits at (70, 50)
 const overlaysAllowed = () => !process.env.ZORO_OFFSCREEN && !process.env.ZORO_HIDDEN && overlaysOn;
 const alive = (w) => w && !w.isDestroyed();
 
@@ -184,14 +184,14 @@ function setDockOpen(on) {
 let ptrPos = null, ptrFlight = null, ptrHoldUntil = 0, ptrTimer = null, ptrHideTimer = null;
 function ensurePointer() {
   if (!alive(pointerWin)) {
-    pointerWin = overlayWindow('pointer.html', { width: PTR, height: PTR });
+    pointerWin = overlayWindow('pointer.html', { width: PTR.w, height: PTR.h });
     pointerWin.setIgnoreMouseEvents(true);                     // never in the way of clicks
   }
   return pointerWin;
 }
 function movePointer(x, y) {
   ptrPos = { x, y };
-  pointerWin.setBounds({ x: Math.round(x - PTR_TIP), y: Math.round(y - PTR_TIP), width: PTR, height: PTR });
+  pointerWin.setBounds({ x: Math.round(x - PTR_TIP.x), y: Math.round(y - PTR_TIP.y), width: PTR.w, height: PTR.h });
 }
 function pointerTick() {
   if (!alive(pointerWin) || !pointerWin.isVisible()) return;
@@ -217,7 +217,7 @@ function showPointer(state) {
   clearTimeout(ptrHideTimer);
   if (!overlaysAllowed()) return hidePointer();
   const w = ensurePointer();
-  w.webContents.send('pointer', { state });
+  w.webContents.send('pointer', { state, label: overlayState.text || '' });
   if (!w.isVisible()) {
     const c = screen.getCursorScreenPoint();
     movePointer(c.x + 16, c.y + 18);
@@ -228,22 +228,49 @@ function showPointer(state) {
 function hidePointer() {
   clearInterval(ptrTimer); ptrTimer = null; ptrFlight = null;
   if (alive(pointerWin)) pointerWin.hide();
+  hideEdge();
+}
+// ---- edge glow: a soft green frame round the screen while Zoro is clicking/typing on it ----
+function showEdge() {
+  clearTimeout(edgeTimer);
+  edgeTimer = setTimeout(hideEdge, 10000);      // no action for a while: drop the frame
+  if (!overlaysAllowed()) return;
+  const b = screen.getPrimaryDisplay().bounds;
+  if (!alive(edgeWin)) {
+    edgeWin = overlayWindow('control.html', { ...b });
+    edgeWin.setIgnoreMouseEvents(true);
+  }
+  edgeWin.setBounds(b);
+  if (!edgeWin.isVisible()) edgeWin.showInactive();
+  if (alive(pointerWin)) pointerWin.moveTop();
+  if (alive(dockWin)) dockWin.moveTop();
+}
+function hideEdge() {
+  clearTimeout(edgeTimer); edgeTimer = null;
+  if (alive(edgeWin)) edgeWin.hide();
 }
 function pointAt(pt) {                   // pt: physical screen pixels from the engine
   if (!overlaysAllowed() || !Array.isArray(pt)) return;
   let to = { x: pt[0], y: pt[1] };
   try { if (process.platform === 'win32') to = screen.screenToDipPoint(to); } catch { /* keep */ }
   showPointer(overlayState.state === 'idle' ? 'working' : overlayState.state);
-  ptrFlight = { from: ptrPos || to, to, t0: Date.now(), ms: 420 };
+  const from = ptrPos || to, dx = to.x - from.x, dy = to.y - from.y;
+  ptrFlight = { from, to, t0: Date.now(), ms: 420 };
+  pointerWin.webContents.send('pointer', { fly: { angle: Math.atan2(dy, dx), dist: Math.hypot(dx, dy) } });
+  showEdge();
 }
 
 function syncOverlays() {
   const d = ensureDock();
   if (d) d.webContents.send('overlay-state', overlayState);
   const st = overlayState.state;
-  if (['listening', 'thinking', 'working', 'paused'].includes(st)) showPointer(st);
+  if (['listening', 'thinking', 'working', 'paused'].includes(st)) {
+    showPointer(st);
+    if (st === 'paused' || st === 'listening') hideEdge();   // your turn: hand the screen back
+  }
   else if (st === 'done' || st === 'error') {
-    if (alive(pointerWin) && pointerWin.isVisible()) pointerWin.webContents.send('pointer', { state: st });
+    if (alive(pointerWin) && pointerWin.isVisible()) pointerWin.webContents.send('pointer', { state: st, label: overlayState.text || '' });
+    hideEdge();
     clearTimeout(ptrHideTimer);
     ptrHideTimer = setTimeout(hidePointer, 2500);
   } else hidePointer();

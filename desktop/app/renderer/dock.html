@@ -7,25 +7,25 @@
 <link rel="stylesheet" href="dock.css">
 </head>
 <body class="idle">
-<form class="panel hit" id="panel" autocomplete="off">
-  <div class="head"><span class="dot"></span><span class="status" id="status">Ready</span>
-    <button type="button" class="link" id="open" title="Open the Zoro window">Open Zoro</button></div>
-  <div class="now" id="now"><span class="task" id="task"></span><span class="step" id="step"></span>
-    <button type="button" class="stop" id="stop"><span></span>Stop</button></div>
-  <div class="ask">
-    <button type="button" class="mic" id="mic" title="Talk (Ctrl+Alt+Z)" aria-label="Talk">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></button>
-    <input id="input" placeholder="Ask Zoro to do something" maxlength="4000" spellcheck="true">
-    <button type="submit" class="send" id="send" aria-label="Send">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button>
-  </div>
-  <div class="hint">Enter to send · <kbd>Ctrl+Alt+Space</kbd> open/close · <kbd>Esc</kbd> hide</div>
-</form>
-<div class="corner">
-  <span class="pill hit" id="pill"><span class="dot"></span><span id="pillText">Ready</span></span>
+<div class="dock">
+  <form class="bar hit" id="panel" autocomplete="off">
+    <div class="now" id="now"><span class="dot"></span><span class="step" id="step"></span>
+      <button type="button" class="stop" id="stop" title="Stop Zoro"><span></span>Stop</button></div>
+    <div class="ask">
+      <button type="button" class="icon mic" id="mic" title="Talk (Ctrl+Alt+Z)" aria-label="Talk">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></button>
+      <input id="input" placeholder="Ask Zoro…" maxlength="4000" spellcheck="true">
+      <button type="button" class="icon ghost" id="open" title="Open the Zoro window" aria-label="Open Zoro">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-8 8M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></button>
+      <button type="submit" class="icon send" id="send" aria-label="Send">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button>
+    </div>
+  </form>
+  <span class="chip hit" id="pill"><span class="dot"></span><span class="txt" id="pillText">Ready</span></span>
   <button type="button" class="face hit" id="face" title="Zoro — click to type or talk (Ctrl+Alt+Space)">
-    <img src="../assets/zoro-avatar.png" alt="Zoro"><span class="mark" id="mark"></span></button>
+    <span class="halo"></span><img src="../assets/zoro-avatar.png" alt="Zoro"><span class="mark" id="mark"></span></button>
 </div>
+<span id="status" hidden></span><span id="task" hidden></span>
 <script src="dock.js"></script>
 </body>
 </html>
