@@ -35,6 +35,12 @@ class LLMRouter(LLMProvider):
                                     settings.anthropic_effort, settings.anthropic_fallbacks)
             self.chain.append(claude)
             self.think_chain.append(claude)
+        self.look_chain: list[LLMProvider] = []   # per-step screen description (vision)
+        if settings.has_anthropic and settings.anthropic_look_model.strip():
+            # No server-side fallback here: a plain call (Haiku has no fallback option).
+            self.look_chain.append(ClaudeProvider(settings.anthropic_api_key,
+                                                  settings.anthropic_look_model.strip(),
+                                                  "low", False))
         if settings.has_groq:
             self.chain.append(GroqProvider(settings.groq_api_key, settings.groq_model,
                                            settings.groq_vision_model))
@@ -91,6 +97,11 @@ class LLMRouter(LLMProvider):
 
     async def complete_json(self, system: str, user: str, **kw) -> dict:
         return extract_json(await self._run(self.chain, system, user, json_mode=True, **kw))
+
+    # Screen description: the look model if set, then the main chain as fallback.
+    async def complete_json_look(self, system: str, user: str, **kw) -> dict:
+        chain = self.look_chain + [p for p in self.chain if p not in self.look_chain]
+        return extract_json(await self._run(chain, system, user, json_mode=True, **kw))
 
     # Cheaper model path for the simpler structured calls (intent, queries, compaction).
     async def complete_json_fast(self, system: str, user: str, **kw) -> dict:

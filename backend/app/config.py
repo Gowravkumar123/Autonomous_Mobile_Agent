@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     anthropic_effort: str = "low"          # per-step decisions: think only as needed
     anthropic_think_effort: str = "medium"  # plans / replans / research
     anthropic_fallbacks: bool = True        # server-side fallback on a safety decline
+    # Optional cheaper Claude model just for the per-step screen description (e.g.
+    # claude-haiku-5-5). Empty = the main model (Sonnet) describes the screen.
+    anthropic_look_model: str = ""
     # LLM
     groq_api_key: str = ""
     # Capable model for the per-step action decisions (quality matters most here).
@@ -57,9 +60,9 @@ class Settings(BaseSettings):
     research_enabled: bool = True   # research a how-to before UI tasks (strategist)
     quick_done_check: bool = True   # freefall: a cheap (fast-model) 'already done?' check runs
                                     # beside each step decision; ends finished tasks early
-    # Cost: the per-step screen description (vision) and the research guide run on the
-    # fast Groq chain instead of Claude; Claude keeps the step decisions and replanning.
-    look_on_fast: bool = True
+    # Cost: the research guide (text only) runs on the fast Groq chain instead of Claude.
+    # The screen description stays on Claude: Groq's vision model read screens poorly.
+    look_on_fast: bool = False
     research_on_fast: bool = True
     history_in_prompt: int = 12     # with element names + outcomes; 6 bare refs caused repeat loops
     # Groq voice models for the assistant (same GROQ_API_KEY).
