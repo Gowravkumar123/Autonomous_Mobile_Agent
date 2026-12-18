@@ -266,6 +266,7 @@ class Engine:
         self.task_state = ""
         self._job = ""                     # the task whose Claude Code job runs here now
         self._elsewhere = ""               # … started on another device (the phone)
+        self._stopped: set[str] = set()     # tasks the user stopped here: no more actions
         self._perm_pending: dict[str, asyncio.Future] = {}
         self._perm_requests: dict[str, tuple[str, asyncio.Future]] = {}
         self._denied: set[str] = set()
@@ -914,13 +915,18 @@ class Engine:
                 fut.set_result("deny")
         if not self.task_id or self.task_state in TERMINAL:
             return
-        if self.task_id == self._elsewhere:
-            return                              # the phone's task: its job ends and reports back
+        # Live: Stop did nothing on a task started elsewhere (the phone, the API) — this used
+        # to return here without cancelling it on the server, so it carried on. Whoever
+        # started it, Stop on the PC it drives stops it: on the server, and here (any
+        # further action for it is refused at once).
+        self._stopped.add(self.task_id)
         try:
             await self._api("POST", f"/v1/tasks/{self.task_id}/cancel")
         except Exception as e:
-            await self.emit({"type": "error", "message": f"stop: {e}"})
-            return
+            if self.task_id != self._elsewhere:
+                await self.emit({"type": "error", "message": f"stop: {e}"})
+                return
+            log.info("stop: server cancel failed for %s: %s", self.task_id, e)
         # Live: Stop "did nothing" - the server cancelled the task, but the app only learns
         # states from the event stream, which had dropped, so it showed "working" forever.
         # The cancel was accepted: end the task in the app NOW.
@@ -1042,6 +1048,9 @@ class Engine:
     async def _gate(self, action: dict | None) -> str:
         """Before Zoro observes/acts: is the app it would touch allowed? If not, ask."""
         tid = str((action or {}).get("task_id") or "")
+        if tid and tid in self._stopped:
+            # Stopped here: never act for it again, and don't re-adopt it as running.
+            return "stopped by the user"
         if tid and tid != self.task_id and (not self.task_id or self.task_state in TERMINAL):
             # A task started elsewhere (the phone, the API) is acting on this PC: show and
             # follow it like one typed here (live: its pointer stayed "working" forever,
