@@ -23,7 +23,8 @@ Reply with JSON only: {"done": true|false, "evidence": "<short text copied EXACT
 
 done=true ONLY when the screen plainly shows the END RESULT of the WHOLE goal, for example:
 a "Message sent"/"Delivered" mark on the message just written, the requested song/video playing,
-a booking/order confirmation, the saved file or created item with the requested content.
+a booking/order confirmation, the saved file or created item with the requested content,
+the requested result displayed (e.g. a calculator showing the answer to the calculation asked for).
 NOT done: a form filled in but not submitted, a draft, text typed but not sent, a search results
 page, a half-way step, a dialog still asking to confirm, or anything you are unsure about.
 When in doubt: {"done": false, "evidence": ""}."""

@@ -382,6 +382,53 @@ async def mid_task_instruction() -> None:
           "...and it stays in the history the model reads")
 
 
+class CalcPhone(BmsListPhone):
+    device_id = "calc"
+
+    async def request(self, type_, timeout=60.0, **data):
+        if type_ == "observe":
+            els = [{"ref": 7, "role": "Text", "text": "Display is 96"},
+                   {"ref": 49, "role": "Button", "text": "One"},
+                   {"ref": 45, "role": "Button", "text": "Equals"}]
+            return {"screen": {"app_package": "calculatorapp.exe", "activity": "Calculator",
+                               "elements": els}}
+        return {"ok": True}
+
+
+async def done_verified_on_screen() -> None:
+    """Live (Groq): Calculator showed 'Display is 96' but the task ended '[UNVERIFIED] ...
+    please confirm' — a generic skill has no success markers. The strict screen check
+    (proof quoted from the screen) now settles it."""
+    from app.agent.state import TaskState
+    for reply, want, label in (
+            ({"done": True, "evidence": "Display is 96"}, TaskState.COMPLETED,
+             "done with proof on screen ('Display is 96') -> COMPLETED, [OK]"),
+            ({"done": True, "evidence": "Result: 96"}, TaskState.WAITING_FOR_USER,
+             "claimed proof that isn't on screen -> still asks to confirm"),
+            ({"done": False, "evidence": ""}, TaskState.WAITING_FOR_USER,
+             "checker not convinced -> still asks to confirm")):
+        devices = DeviceRegistry()
+        c = AgentController(LLMRouter(Settings(groq_api_key="", gemini_api_key="")),
+                            PolicyEngine(0), devices, TaskStore(), MemoryManager())
+        devices.add(CalcPhone())                            # type: ignore[arg-type]
+
+        async def fast(system, user, reply=reply, **kw):
+            return reply
+        c.llm.complete_json_fast = fast
+
+        async def decide(task, skill, screen, feedback=""):
+            return AgentAction(type=ActionType.DONE, text="12 x 8 = 96", thought="display shows 96")
+        c._decide = decide
+        task = Task(prompt="open Calculator and calculate 12 times 8", device_id="calc",
+                    executor="desktop", goal="Calculate 12 x 8 in Calculator", skill="generic",
+                    plan=["open Calculator", "press 1 2 x 8 ="])
+        task.history = ["open app Calculator", "tap #49 'One'", "tap #45 'Equals'"]
+        c.store.create(task)
+        await asyncio.wait_for(c._execute_phase(task), 30)
+        ok = task.state == want and (task.summary.startswith("[OK] ") == (want == TaskState.COMPLETED))
+        check(ok, f"{label} ({task.state.value}: {task.summary[:60]})")
+
+
 async def no_progress_guard() -> None:
     from app.agent.state import TaskState
     devices = DeviceRegistry()
@@ -473,6 +520,7 @@ async def main() -> None:
     own_items_and_untyped_text()
     await scroll_fallback()
     await answer_in_summary()
+    await done_verified_on_screen()
     await no_progress_guard()
     await history_names_elements_and_outcomes()
     await replans_after_two_misses()

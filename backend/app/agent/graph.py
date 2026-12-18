@@ -641,6 +641,18 @@ def build_react_graph(controller):
             tool_only = bool(task.history) and all(h.startswith("call ") for h in task.history)
             verified = is_success(screen, skill, task) or (
                 tool_only and any(r.get("ok") for r in task.tool_results))
+            if not verified and task.history and not (
+                    getattr(skill, "confirm_after_approval", False) and task.approvals_granted < 1):
+                # Live (Groq, "open Calculator and calculate 12 times 8"): the display read
+                # "Display is 96" yet the task ended "[UNVERIFIED] … please confirm" — a
+                # generic skill has no success markers, so is_success can never pass. Ask
+                # the strict screen check: done only if it QUOTES proof literally on screen.
+                from . import quick_done
+                proof = await quick_done.check(c.llm, task, screen)
+                if proof:
+                    verified = True
+                    task.log("note", f"verified on screen: {proof[:80]!r}")
+                    c.store.publish(task.id, "note", f"done — the screen shows '{proof[:60]}'")
             # Live, the model put the movie list in `thought` and left `text` empty.
             answer = (action.text or action.thought or "").strip()
             # The model's answer IS the result for information goals ("which movies are
