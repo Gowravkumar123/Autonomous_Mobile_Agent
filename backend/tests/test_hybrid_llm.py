@@ -69,7 +69,12 @@ async def main() -> None:
     check(r0.active == "groq" and not any(isinstance(p, ClaudeProvider) for p in r0.think_chain),
           "no ANTHROPIC_API_KEY: Groq stays first (unchanged behaviour)")
 
-    r = LLMRouter(Settings(groq_api_key="g", anthropic_api_key="a", gemini_api_key=""))
+    off = LLMRouter(Settings(groq_api_key="g", anthropic_api_key="a", gemini_api_key=""))
+    check([p.name for p in off.chain] == ["groq", "mock"] and not off.look_chain
+          and not any(isinstance(p, ClaudeProvider) for p in off.think_chain + off.fast_chain),
+          "key set but USE_CLAUDE off (the default): Groq only, Claude never called")
+
+    r = LLMRouter(Settings(groq_api_key="g", anthropic_api_key="a", gemini_api_key="", use_claude=True))
     check([p.name for p in r.chain] == ["claude", "groq", "mock"]
           and [p.name for p in r.fast_chain] == ["groq", "mock"]
           and [p.name for p in r.think_chain] == ["claude", "groq", "mock"],
@@ -101,7 +106,7 @@ async def main() -> None:
           and blocks[1]["type"] == "text", "screenshots go to Claude as an image block")
 
     # Claude down / declining -> Groq answers instead.
-    r2 = LLMRouter(Settings(groq_api_key="g", anthropic_api_key="a", gemini_api_key=""))
+    r2 = LLMRouter(Settings(groq_api_key="g", anthropic_api_key="a", gemini_api_key="", use_claude=True))
     sent2, groq2 = [], []
     refusal = SimpleNamespace(stop_reason="refusal", content=[], usage=SimpleNamespace(
         input_tokens=1, output_tokens=0, cache_read_input_tokens=0, cache_creation_input_tokens=0))

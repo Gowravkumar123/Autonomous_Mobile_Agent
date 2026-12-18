@@ -11,6 +11,9 @@ class Settings(BaseSettings):
     # LLM — hybrid: with ANTHROPIC_API_KEY set, Claude does the agent's thinking (step
     # decisions, plans, research answers, drafting); Groq keeps voice and simple calls.
     anthropic_api_key: str = ""
+    # USE_CLAUDE=false (the default): Groq only — Claude is never called, even with
+    # ANTHROPIC_API_KEY set. USE_CLAUDE=true turns the hybrid (Claude thinks) back on.
+    use_claude: bool = False
     anthropic_model: str = "claude-sonnet-5-5"
     anthropic_effort: str = "low"          # per-step decisions: think only as needed
     anthropic_think_effort: str = "medium"  # plans / replans / research
@@ -181,7 +184,7 @@ class Settings(BaseSettings):
 
     @property
     def has_anthropic(self) -> bool:
-        return bool(self.anthropic_api_key.strip())
+        return bool(self.use_claude and self.anthropic_api_key.strip())
 
     @property
     def has_groq(self) -> bool:
